@@ -71,7 +71,7 @@ def test_source_id_is_product_admin(board: dict[str, Any]) -> None:
 def test_kpis_from_real_board(board: dict[str, Any]) -> None:
     kpis = compute_kpis(parse_board(board))
     assert kpis[Metric.VISIBLE_TRIPS] == 4
-    assert kpis[Metric.WITHOUT_PREDICTION] == 1  # S3
+    assert kpis[Metric.WITHOUT_PREDICTION] == 0  # S3 has no realtime -> counts as without VDV
     assert kpis[Metric.WITHOUT_VDV] == 1  # S3 (scheduled, no realtime)
     assert kpis[Metric.EXTRA_TRIPS] == 1  # U4
     assert kpis[Metric.NEVER_PREDICTED] == 0  # HAPI has no separate VDV identity

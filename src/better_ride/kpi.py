@@ -65,7 +65,9 @@ def compute_kpis(trips: Sequence[Trip]) -> dict[Metric, int]:
 
     * ``WITHOUT_VDV`` counts only scheduled trips (matches oepnvpulse's
       "Ohne VDV (Soll)").
-    * ``WITHOUT_PREDICTION`` is "has no numeric delay prediction right now".
+    * ``WITHOUT_PREDICTION`` is "has a VDV identity (FID) but no numeric
+      delay right now" (oepnvpulse rule, decision 2026-12-09). Trips without
+      any VDV identity are counted in ``WITHOUT_VDV`` instead, not here.
     * ``NEVER_PREDICTED`` is the subset that has a VDV identity but has never
       yet produced a numeric delay.
     * Delay buckets use ``>=`` thresholds and only trips with a prediction.
@@ -87,9 +89,9 @@ def compute_kpis(trips: Sequence[Trip]) -> dict[Metric, int]:
             extra += 1
         if trip.is_mandatory:
             mandatory += 1
-        if not trip.has_prediction or trip.delay_minutes is None:
+        if trip.has_vdv and (not trip.has_prediction or trip.delay_minutes is None):
             without_prediction += 1
-            if trip.has_vdv and not trip.ever_predicted:
+            if not trip.ever_predicted:
                 never_predicted += 1
         if _is_scheduled(trip) and not trip.has_vdv:
             without_vdv += 1

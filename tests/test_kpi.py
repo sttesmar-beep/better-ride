@@ -27,6 +27,17 @@ def test_without_prediction_distinguishes_none_from_zero() -> None:
     assert kpis[Metric.WITHOUT_PREDICTION] == 1  # only the None one
 
 
+def test_without_prediction_needs_vdv_identity() -> None:
+    # oepnvpulse rule (decision 2026-12-09): "Ohne Prognose" = has FID/VDV, no delay.
+    # A trip without any VDV identity is "Ohne VDV", not "Ohne Prognose".
+    no_vdv = make_trip(has_vdv=False, has_prediction=False, delay_minutes=None)
+    vdv_no_pred = make_trip(has_vdv=True, has_prediction=False, delay_minutes=None)
+    extra_vdv_no_pred = make_trip(has_vdv=True, has_prediction=False, delay_minutes=None, is_extra=True)
+    kpis = compute_kpis([no_vdv, vdv_no_pred, extra_vdv_no_pred])
+    assert kpis[Metric.WITHOUT_PREDICTION] == 2
+    assert kpis[Metric.WITHOUT_VDV] == 1
+
+
 def test_delay_thresholds_are_inclusive_and_nested() -> None:
     just_under = make_trip(delay_minutes=DELAY_HIGH_MINUTES - 1)
     at_high = make_trip(delay_minutes=DELAY_HIGH_MINUTES)

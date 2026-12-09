@@ -52,7 +52,7 @@ def test_kpis_from_synthetic_report(text: str) -> None:
     assert kpis == {
         Metric.VISIBLE_TRIPS: 11,  # R9/R10 are one journey
         Metric.WITH_OPERATOR_DATA: 9,
-        Metric.WITHOUT_PREDICTION: 4,  # R4, R5, R6, R8
+        Metric.WITHOUT_PREDICTION: 2,  # R4, R8 (FID, no delay); R5/R6 are without VDV
         Metric.NEVER_PREDICTED: 0,
         Metric.WITHOUT_VDV: 2,  # R5, R6
         Metric.DELAY_GE_HIGH: 3,  # R2, R3, R11
