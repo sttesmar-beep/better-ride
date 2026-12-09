@@ -10,6 +10,7 @@ Never touches system paths: every directory, the lock and the env file live in
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Iterator
@@ -95,6 +96,22 @@ def _psql(env: dict[str, str], sql: str, db: str = "postgres") -> str:
     ).stdout.strip()
 
 
+def _major(version_text: str) -> int:
+    match = re.search(r"(\d+)(?:\.\d+)?", version_text)
+    assert match, version_text
+    return int(match.group(1))
+
+
+def _require_matching_versions(env: dict[str, str]) -> None:
+    """A newer pg_dump writes settings an older server rejects on restore (seen on
+    the CI runner with Ubuntu 26.04 vs. postgres:16). On the server both come from one
+    installation; restore-check would report a mismatch there."""
+    client = _major(subprocess.run(["pg_dump", "--version"], capture_output=True, text=True).stdout)
+    server = int(_psql(env, "SHOW server_version_num")) // 10000
+    if client != server:
+        pytest.skip(f"pg_dump {client} und Server {server} haben verschiedene Hauptversionen")
+
+
 @pytest.fixture
 def env(tmp_path: Path) -> Iterator[Env]:
     assert DB_URL is not None
@@ -174,6 +191,10 @@ def test_backup_copies_to_second_place_and_restores(env: Env) -> None:
     assert "BatchMode=yes" in env.calls.read_text(encoding="utf-8")  # never waits for a password
     assert oct((env.backups / "better_ride-20261209-030000.dump").stat().st_mode & 0o777) == "0o600"
 
+
+def test_backup_restores_into_check_database(env: Env) -> None:
+    _require_matching_versions(env.env)
+    assert env.backup(STAMP="20261209-030000").returncode == 0
     check = env.check()
     assert check.returncode == 0, check.stdout + check.stderr
     assert "Prüfsumme stimmt" in check.stdout
