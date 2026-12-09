@@ -43,7 +43,7 @@ Die Datenbank-Integrationstests laufen nur mit einer **Wegwerf**-Datenbank (sie 
 ## Quellen
 | Quelle | Status |
 |---|---|
-| RMV HAPI (HAFAS ReST) | Adapter vorhanden; Parser muss beim ersten Live-Abruf gegengeprüft werden |
+| RMV HAPI (HAFAS ReST) | Adapter live geprüft (5 Knoten); jede Fahrt wird einmal gezählt |
 | ev_report, RTCockpit (intern) | vorgesehen, Adapter folgt bei Zugang |
 | GTFS-RT, VDV/Mobilithek, eigene RBL-Daten | vorgesehen |
 

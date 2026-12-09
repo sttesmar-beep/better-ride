@@ -45,3 +45,17 @@ def test_env_variable_wins_over_file(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv(ENV_FILE_VAR, str(env))
     monkeypatch.setenv("LOG_LEVEL", "WARNING")
     assert load_settings().log_level == "WARNING"
+
+
+def test_stop_ext_ids_are_read_from_env_file(monkeypatch, tmp_path: Path) -> None:
+    env = tmp_path / "secret.env"
+    env.write_text("RMV_HAPI_STOP_EXT_IDS= 3000010, ,3000510 \n", encoding="utf-8")
+    monkeypatch.delenv("RMV_HAPI_STOP_EXT_IDS", raising=False)
+    monkeypatch.setenv(ENV_FILE_VAR, str(env))
+    assert load_settings().hapi_stop_ext_ids == ("3000010", "3000510")
+
+
+def test_stop_ext_ids_default_empty(monkeypatch) -> None:
+    monkeypatch.delenv("RMV_HAPI_STOP_EXT_IDS", raising=False)
+    monkeypatch.delenv(ENV_FILE_VAR, raising=False)
+    assert load_settings().hapi_stop_ext_ids == ()

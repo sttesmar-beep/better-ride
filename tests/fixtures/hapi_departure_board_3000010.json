@@ -1,0 +1,274 @@
+{
+ "Departure": [
+  {
+   "JourneyDetailRef": {
+    "ref": "2|#VN#1#ST#1796756865#PI#0#ZI#36184#TA#36#DA#91226#1S#3001002#1T#1508#LS#3001548#LT#1609#PU#80#RT#1#CA#BTS#ZE#11#ZB#Tram 11 #PC#5#FR#3001002#FT#1508#TO#3001548#TT#1609#"
+   },
+   "JourneyStatus": "P",
+   "Product": [
+    {
+     "icon": {
+      "foregroundColor": {
+       "r": 255,
+       "g": 255,
+       "b": 255,
+       "hex": "#FFFFFF"
+      },
+      "backgroundColor": {
+       "r": 224,
+       "g": 116,
+       "b": 0,
+       "hex": "#E07400"
+      },
+      "res": "prod_tram"
+     },
+     "operatorInfo": {
+      "name": "Stadtwerke Verkehrsgesellschaft Frankfurt",
+      "nameS": "VGF",
+      "nameN": "VGF",
+      "nameL": "Stadtwerke Verkehrsgesellschaft Frankfurt",
+      "id": "112"
+     },
+     "name": "Tram 11",
+     "internalName": "Tram 11 ",
+     "displayNumber": "11",
+     "num": "23521",
+     "line": "11",
+     "lineId": "de:rmv:00000815:",
+     "catOut": "Tram",
+     "catIn": "BTS",
+     "catCode": "5",
+     "cls": "32",
+     "catOutS": "BTS",
+     "catOutL": "Niederflurstraßenbahn",
+     "operatorCode": "VGF",
+     "operator": "Stadtwerke Verkehrsgesellschaft Frankfurt",
+     "admin": "TRAFBT",
+     "routeIdxFrom": 18,
+     "routeIdxTo": 40,
+     "matchId": "110018"
+    }
+   ],
+   "altId": [
+    "de:06412:8"
+   ],
+   "name": "Tram 11",
+   "type": "ST",
+   "stop": "Frankfurt (Main) Hauptbahnhof/Münchener Straße",
+   "stopid": "A=1@O=Frankfurt (Main) Hauptbahnhof/Münchener Straße@X=8666222@Y=50106934@U=80@L=3000008@",
+   "stopExtId": "3000008",
+   "lon": 8.666222,
+   "lat": 50.106934,
+   "prognosisType": "PROGNOSED",
+   "time": "15:37:00",
+   "date": "2026-12-09",
+   "rtTime": "15:39:00",
+   "rtDate": "2026-12-09",
+   "reachable": true,
+   "direction": "Frankfurt (Main) Schießhüttenstraße",
+   "directionFlag": "1"
+  },
+  {
+   "JourneyDetailRef": {
+    "ref": "2|#VN#1#ST#1796756865#PI#0#ZI#196336#TA#19#DA#91226#1S#3000912#1T#1528#LS#3004299#LT#1604#PU#80#RT#1#CA#S42#ZE#S3#ZB#      S3#PC#3#FR#3000912#FT#1528#TO#3004299#TT#1604#"
+   },
+   "JourneyStatus": "P",
+   "Product": [
+    {
+     "icon": {
+      "foregroundColor": {
+       "r": 255,
+       "g": 255,
+       "b": 255,
+       "hex": "#FFFFFF"
+      },
+      "backgroundColor": {
+       "r": 0,
+       "g": 151,
+       "b": 87,
+       "hex": "#009757"
+      },
+      "res": "prod_comm_t"
+     },
+     "operatorInfo": {
+      "name": "DB Regio AG S-Bahn Rhein-Main",
+      "nameS": "DBR",
+      "nameN": "DBRSBRM",
+      "nameL": "DB Regio AG S-Bahn Rhein-Main",
+      "id": "2251"
+     },
+     "name": "S3",
+     "internalName": "      S3",
+     "displayNumber": "S3",
+     "num": "7734",
+     "line": "S3",
+     "lineId": "de:rmv:00001316:",
+     "catOut": "S",
+     "catIn": "S42",
+     "catCode": "3",
+     "cls": "8",
+     "catOutS": "S42",
+     "catOutL": "S-Bahn",
+     "operatorCode": "DBR",
+     "operator": "DB Regio AG S-Bahn Rhein-Main",
+     "admin": "800528",
+     "routeIdxFrom": 6,
+     "routeIdxTo": 17,
+     "matchId": "35346"
+    }
+   ],
+   "altId": [
+    "de:06412:7010"
+   ],
+   "platform": {
+    "type": "PL",
+    "text": "104"
+   },
+   "rtPlatform": {
+    "type": "PL",
+    "text": "104"
+   },
+   "name": "S3",
+   "type": "ST",
+   "stop": "Frankfurt (Main) Hauptbahnhof tief",
+   "stopid": "A=1@O=Frankfurt (Main) Hauptbahnhof tief@X=8662509@Y=50107167@U=80@L=3007010@",
+   "stopExtId": "3007010",
+   "lon": 8.662383,
+   "lat": 50.107275,
+   "prognosisType": "PROGNOSED",
+   "time": "15:39:00",
+   "date": "2026-12-09",
+   "track": "104",
+   "rtTrack": "104",
+   "reachable": true,
+   "direction": "Bad Soden (Taunus) Bahnhof",
+   "directionFlag": "2"
+  },
+  {
+   "JourneyDetailRef": {
+    "ref": "2|#VN#1#ST#1796756865#PI#0#ZI#517876#TA#0#DA#91226#1S#3001545#1T#1538#LS#3001201#LT#1551#PU#80#RT#2#CA#BUe#ZE#U4#ZB#      U4#PC#4#FR#3001545#FT#1538#TO#3001201#TT#1551#"
+   },
+   "JourneyStatus": "A",
+   "Product": [
+    {
+     "icon": {
+      "foregroundColor": {
+       "r": 255,
+       "g": 255,
+       "b": 255,
+       "hex": "#FFFFFF"
+      },
+      "backgroundColor": {
+       "r": 0,
+       "g": 101,
+       "b": 174,
+       "hex": "#0065AE"
+      },
+      "res": "prod_sub_t"
+     },
+     "name": "U4",
+     "internalName": "      U4",
+     "displayNumber": "U4",
+     "num": "999999",
+     "line": "U4",
+     "catOut": "U-Bahn",
+     "catIn": "BUe",
+     "catCode": "4",
+     "cls": "16",
+     "catOutS": "BUe",
+     "catOutL": "U-Bahn",
+     "routeIdxFrom": 7,
+     "routeIdxTo": 9,
+     "matchId": "U4"
+    }
+   ],
+   "altId": [
+    "de:06412:10"
+   ],
+   "name": "U4",
+   "type": "ST",
+   "stop": "Frankfurt (Main) Hauptbahnhof",
+   "stopid": "A=1@O=Frankfurt (Main) Hauptbahnhof@X=8663767@Y=50107158@U=80@L=3000010@",
+   "stopExtId": "3000010",
+   "lon": 8.663767,
+   "lat": 50.107158,
+   "prognosisType": "PROGNOSED",
+   "time": "15:48:00",
+   "date": "2026-12-09",
+   "rtTime": "15:48:00",
+   "rtDate": "2026-12-09",
+   "reachable": true,
+   "direction": "Frankfurt (Main) Bockenheimer Warte"
+  },
+  {
+   "JourneyDetailRef": {
+    "ref": "2|#VN#1#ST#1796756865#PI#0#ZI#39984#TA#34#DA#91226#1S#3001805#1T#1522#LS#3000116#LT#1601#PU#80#RT#1#CA#BTS#ZE#21#ZB#Tram 21 #PC#5#FR#3001805#FT#1522#TO#3000116#TT#1601#"
+   },
+   "JourneyStatus": "P",
+   "Product": [
+    {
+     "icon": {
+      "foregroundColor": {
+       "r": 255,
+       "g": 255,
+       "b": 255,
+       "hex": "#FFFFFF"
+      },
+      "backgroundColor": {
+       "r": 224,
+       "g": 116,
+       "b": 0,
+       "hex": "#E07400"
+      },
+      "res": "prod_tram"
+     },
+     "operatorInfo": {
+      "name": "Stadtwerke Verkehrsgesellschaft Frankfurt",
+      "nameS": "VGF",
+      "nameN": "VGF",
+      "nameL": "Stadtwerke Verkehrsgesellschaft Frankfurt",
+      "id": "112"
+     },
+     "name": "Tram 21",
+     "internalName": "Tram 21 ",
+     "displayNumber": "21",
+     "num": "3303",
+     "line": "21",
+     "lineId": "de:rmv:00000824:",
+     "catOut": "Tram",
+     "catIn": "BTS",
+     "catCode": "5",
+     "cls": "32",
+     "catOutS": "BTS",
+     "catOutL": "Niederflurstraßenbahn",
+     "operatorCode": "VGF",
+     "operator": "Stadtwerke Verkehrsgesellschaft Frankfurt",
+     "admin": "TRAFBT",
+     "routeIdxFrom": 9,
+     "routeIdxTo": 23,
+     "matchId": "210007"
+    }
+   ],
+   "altId": [
+    "de:06412:10"
+   ],
+   "name": "Tram 21",
+   "type": "ST",
+   "stop": "Frankfurt (Main) Hauptbahnhof",
+   "stopid": "A=1@O=Frankfurt (Main) Hauptbahnhof@X=8663767@Y=50107158@U=80@L=3000010@",
+   "stopExtId": "3000010",
+   "lon": 8.663767,
+   "lat": 50.107158,
+   "prognosisType": "PROGNOSED",
+   "time": "15:39:00",
+   "date": "2026-12-09",
+   "rtTime": "15:39:00",
+   "rtDate": "2026-12-09",
+   "reachable": true,
+   "direction": "Frankfurt (Main) Nied Kirche",
+   "directionFlag": "2"
+  }
+ ],
+ "serverVersion": "2.39.1",
+ "dialectVersion": "2.39"
+}

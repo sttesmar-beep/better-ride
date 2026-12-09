@@ -55,6 +55,7 @@ class Settings:
     database_url: str
     hapi_base_url: str
     hapi_access_id: str | None
+    hapi_stop_ext_ids: tuple[str, ...]
     app_password_hash: str | None
     session_secret: str
     login_max_attempts: int
@@ -82,6 +83,11 @@ def load_settings() -> Settings:
         database_url=database_url,
         hapi_base_url=_read(file_values, "RMV_HAPI_BASE_URL", "https://www.rmv.de/hapi") or "",
         hapi_access_id=_read(file_values, "RMV_HAPI_ACCESS_ID"),
+        hapi_stop_ext_ids=tuple(
+            part.strip()
+            for part in (_read(file_values, "RMV_HAPI_STOP_EXT_IDS", "") or "").split(",")
+            if part.strip()
+        ),
         app_password_hash=_read(file_values, "APP_PASSWORD_HASH"),
         session_secret=_read(file_values, "SESSION_SECRET", "dev-insecure-change-me") or "",
         login_max_attempts=int(_read(file_values, "LOGIN_MAX_ATTEMPTS", "5") or "5"),

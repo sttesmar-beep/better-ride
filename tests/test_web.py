@@ -35,6 +35,7 @@ def _settings(**over: object) -> Settings:
         "database_url": "postgresql://x/y",
         "hapi_base_url": "https://www.rmv.de/hapi",
         "hapi_access_id": None,
+        "hapi_stop_ext_ids": (),
         "app_password_hash": None,
         "session_secret": "test-secret",
         "login_max_attempts": 3,
