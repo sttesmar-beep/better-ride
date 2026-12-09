@@ -108,3 +108,101 @@ def test_api_kpis_returns_stored_values() -> None:
     client = TestClient(create_app(_settings(), FakeStore()))  # type: ignore[arg-type]
     resp = client.get("/api/kpis", params={"context": "hrt1", "system_id": "hrt2", "source": "hapi"})
     assert resp.json()["kpis"]["visible_trips"] == 3133
+
+
+# --- stage 4.1: Auswertung page ---
+
+from datetime import date  # noqa: E402
+
+from better_ride.kpi import TripDayProfile  # noqa: E402
+from better_ride.sources.registry import EV_REPORT_KEY  # noqa: E402
+
+
+class EvalStore(FakeStore):
+    """FakeStore plus the day memory calls of the Auswertung page."""
+
+    def __init__(self, days: list[tuple[date, int]] | None = None) -> None:
+        super().__init__()
+        self.days = days if days is not None else [(date(2026, 12, 9), 9), (date(2026, 12, 8), 21)]
+        self.asked: list[list[date]] = []
+
+    def service_days(self, key: SourceKey) -> list[tuple[date, int]]:
+        return list(self.days) if key == EV_REPORT_KEY else []
+
+    def trip_day_profiles(self, key: SourceKey, days: list[date]) -> list[TripDayProfile]:
+        self.asked.append(list(days))
+
+        def p(
+            op: str | None, n: int, *, vdv: bool = True, pred: bool = True, extra: bool = False
+        ) -> TripDayProfile:
+            return TripDayProfile(op, extra, vdv, pred, pred, False, 2, n)
+
+        return [
+            p("Gute Bus GmbH", 9),
+            p("Gute Bus GmbH", 1, pred=False),
+            p('Schlecht & "Co"', 1),
+            p('Schlecht & "Co"', 3, pred=False),
+            p(None, 2, vdv=False, pred=False, extra=True),
+        ]
+
+    def poll_coverage(
+        self, key: SourceKey, days: list[date], *, interval_seconds: float
+    ) -> dict[date, float]:
+        return {date(2026, 12, 8): 0.983}
+
+
+def _eval_client(store: EvalStore, today: date = date(2026, 12, 9)) -> TestClient:
+    return TestClient(create_app(_settings(), store, today=lambda: today))  # type: ignore[arg-type]
+
+
+def test_auswertung_defaults_to_newest_complete_day() -> None:
+    store = EvalStore()
+    resp = _eval_client(store, today=date(2026, 12, 9)).get("/auswertung")
+    assert resp.status_code == 200
+    assert store.asked == [[date(2026, 12, 8)]]  # today is incomplete, newest complete day
+    assert "08.12.2026" in resp.text
+    assert "98 %" in resp.text  # coverage
+
+
+def test_auswertung_shows_totals_and_operators_worst_first() -> None:
+    resp = _eval_client(EvalStore()).get("/auswertung", params={"tag": ["2026-12-08", "2026-12-09"]})
+    text = resp.text
+    assert "16" in text  # trips total
+    assert "62,5 %" in text  # complete predictions 10 / 16
+    assert "Schlecht &amp; &#34;Co&#34;" in text  # escaped
+    assert text.index("Schlecht &amp;") < text.index("Gute Bus GmbH")  # worst first
+    assert "(Ohne Betreiber / Fernverkehr)" in text
+    assert "n. b." in text  # operator without any VDV: prediction share not rateable
+
+
+def test_auswertung_only_known_days_are_used() -> None:
+    store = EvalStore()
+    resp = _eval_client(store).get("/auswertung", params={"tag": ["2026-12-01", "kaputt", "2026-12-09"]})
+    assert resp.status_code == 200
+    assert store.asked == [[date(2026, 12, 9)]]
+
+
+def test_auswertung_without_data() -> None:
+    store = EvalStore(days=[])
+    resp = _eval_client(store).get("/auswertung")
+    assert resp.status_code == 200
+    assert "Noch kein Tagesgedächtnis" in resp.text
+    assert store.asked == []
+
+
+def test_auswertung_requires_login() -> None:
+    settings = _settings(app_password_hash=hash_password("geheim", n=2**8))
+    client = TestClient(create_app(settings, EvalStore()), follow_redirects=False)  # type: ignore[arg-type]
+    resp = client.get("/auswertung")
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/login"
+
+
+def test_nav_links_to_auswertung() -> None:
+    assert 'href="/auswertung"' in _eval_client(EvalStore()).get("/").text
+
+
+def test_auswertung_only_day_is_today() -> None:
+    store = EvalStore(days=[(date(2026, 12, 9), 9)])
+    _eval_client(store, today=date(2026, 12, 9)).get("/auswertung")
+    assert store.asked == [[date(2026, 12, 9)]]  # nothing complete yet: show today

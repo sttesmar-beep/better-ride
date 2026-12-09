@@ -17,7 +17,7 @@ from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
 
-from better_ride.kpi import Metric
+from better_ride.kpi import ALWAYS_ZERO_MIN_SIGHTINGS, Metric, TripDayProfile
 from better_ride.model import SourceKey, TripDayRecord
 
 BUCKET_MINUTES = 15
@@ -393,3 +393,54 @@ class Store:
                 (since,),
             ).fetchall()
         return {SourceKey(r["context"], r["system_id"], r["source"]): dict(r) for r in result}
+
+    def service_days(self, key: SourceKey) -> list[tuple[date, int]]:
+        """Service days in the day memory with their journey count, newest first."""
+        with self._pool.connection() as conn:
+            result = conn.execute(
+                """
+                SELECT service_day, count(*) AS n FROM trip_day
+                WHERE context = %s AND system_id = %s AND source = %s
+                GROUP BY service_day
+                ORDER BY service_day DESC
+                """,
+                (key.context, key.system_id, key.source),
+            ).fetchall()
+        return [(row["service_day"], row["n"]) for row in result]
+
+    def trip_day_profiles(self, key: SourceKey, days: Sequence[date]) -> list[TripDayProfile]:
+        """Journey-days counted by raw attributes only; rules are applied in ``kpi``."""
+        if not days:
+            return []
+        with self._pool.connection() as conn:
+            result = conn.execute(
+                """
+                SELECT NULLIF(btrim(op_full), '') AS operator,
+                       is_extra,
+                       has_vdv,
+                       min_delay IS NOT NULL AS has_min,
+                       max_delay IS NOT NULL AS has_max,
+                       COALESCE(min_delay = 0 AND max_delay = 0, FALSE) AS zero_only,
+                       LEAST(sightings, %s) AS sightings,
+                       count(*) AS n
+                FROM trip_day
+                WHERE context = %s AND system_id = %s AND source = %s
+                  AND service_day = ANY(%s)
+                GROUP BY 1, 2, 3, 4, 5, 6, 7
+                ORDER BY 1, 2, 3, 4, 5, 6, 7
+                """,
+                (ALWAYS_ZERO_MIN_SIGHTINGS, key.context, key.system_id, key.source, list(days)),
+            ).fetchall()
+        return [
+            TripDayProfile(
+                operator=r["operator"],
+                is_extra=r["is_extra"],
+                has_vdv=r["has_vdv"],
+                has_min=r["has_min"],
+                has_max=r["has_max"],
+                zero_only=r["zero_only"],
+                sightings=r["sightings"],
+                count=r["n"],
+            )
+            for r in result
+        ]

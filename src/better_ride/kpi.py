@@ -9,8 +9,11 @@ The metric set mirrors the oepnvpulse live key figures.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 from better_ride.model import Trip
 
@@ -172,3 +175,121 @@ ALWAYS_ZERO_MIN_SIGHTINGS = 2
 def is_always_zero(min_delay: float | None, max_delay: float | None, sightings: int | None) -> bool:
     """Prediction formally present but exactly 0 at every sighting (likely just the timetable)."""
     return min_delay == 0 and max_delay == 0 and (sightings or 0) >= ALWAYS_ZERO_MIN_SIGHTINGS
+
+
+# --- summaries of the day memory (stage 4.1, rules as rbl-auswertung) ---
+
+
+@dataclass(frozen=True, slots=True)
+class TripDayProfile:
+    """A group of journey-days with identical raw attributes, and how many there are.
+
+    The store only counts by raw attributes; every rule (category, "Immer 0")
+    is applied here, so the rules stay in this module.
+    """
+
+    operator: str | None
+    is_extra: bool
+    has_vdv: bool
+    has_min: bool
+    has_max: bool
+    zero_only: bool  # smallest and largest delay both exactly 0
+    sightings: int  # capped at ALWAYS_ZERO_MIN_SIGHTINGS (more makes no difference)
+    count: int = 1
+
+
+def profile_from_row(row: Mapping[str, Any]) -> TripDayProfile:
+    """Profile of a single ``trip_day`` row (count 1)."""
+    lo, hi = row["min_delay"], row["max_delay"]
+    return TripDayProfile(
+        operator=(row["op_full"] or "").strip() or None,
+        is_extra=bool(row["is_extra"]),
+        has_vdv=bool(row["has_vdv"]),
+        has_min=lo is not None,
+        has_max=hi is not None,
+        zero_only=lo == 0 and hi == 0,
+        sightings=min(int(row["sightings"]), ALWAYS_ZERO_MIN_SIGHTINGS),
+    )
+
+
+def profile_category(profile: TripDayProfile) -> RblCategory:
+    """Category of a profile (only presence of the delay values matters)."""
+    return rbl_category(profile.has_vdv, 0.0 if profile.has_min else None, 0.0 if profile.has_max else None)
+
+
+_NO_PREDICTION = (RblCategory.WITHOUT_VDV, RblCategory.VDV_WITHOUT_PREDICTION)
+_NO_BASIS = (RblCategory.WITHOUT_VDV, RblCategory.NOT_RATEABLE)
+
+
+@dataclass(slots=True)
+class TripDaySummary:
+    """Counts and shares for a set of journey-days (one operator, or all)."""
+
+    trips: int = 0
+    categories: Counter[RblCategory] = field(default_factory=Counter)
+    always_zero: int = 0
+    extra: int = 0
+    extra_without_prediction: int = 0
+
+    @property
+    def _no_basis(self) -> bool:
+        """Only journeys without VDV or not rateable: prediction shares have no basis."""
+        return sum(self.categories[c] for c in _NO_BASIS) == self.trips
+
+    def share(self, category: RblCategory) -> float | None:
+        """Share of one category; ``None`` if there are no trips, or if a prediction
+        share has no basis (nothing delivered: "nicht bewertbar" instead of 0 %)."""
+        if not self.trips:
+            return None
+        if category not in _NO_BASIS and self._no_basis:
+            return None
+        return self.categories[category] / self.trips
+
+    @property
+    def no_realtime_share(self) -> float | None:
+        """ "Keine Echtzeitinformation in der Auskunft": without VDV + VDV without prediction."""
+        if not self.trips:
+            return None
+        return sum(self.categories[c] for c in _NO_PREDICTION) / self.trips
+
+    @property
+    def always_zero_share(self) -> float | None:
+        if not self.trips or self._no_basis:
+            return None
+        return self.always_zero / self.trips
+
+
+def summarize(profiles: Iterable[TripDayProfile]) -> TripDaySummary:
+    """Fold profiles into one summary."""
+    summary = TripDaySummary()
+    for p in profiles:
+        category = profile_category(p)
+        summary.trips += p.count
+        summary.categories[category] += p.count
+        if is_always_zero(0 if p.zero_only else None, 0 if p.zero_only else None, p.sightings):
+            summary.always_zero += p.count
+        if p.is_extra:
+            summary.extra += p.count
+            if category in _NO_PREDICTION:
+                summary.extra_without_prediction += p.count
+    return summary
+
+
+def summarize_by_operator(profiles: Iterable[TripDayProfile]) -> list[tuple[str | None, TripDaySummary]]:
+    """One summary per operator, worst complete-prediction share first.
+
+    Order: share of complete predictions ascending (no basis last), then more
+    trips first, then operator name; journeys without operator (``None``) last
+    among equals. Deterministic.
+    """
+    groups: dict[str | None, list[TripDayProfile]] = {}
+    for p in profiles:
+        groups.setdefault(p.operator, []).append(p)
+    rows = [(op, summarize(ps)) for op, ps in groups.items()]
+
+    def order(item: tuple[str | None, TripDaySummary]) -> tuple[int, float, int, int, str]:
+        op, s = item
+        share = s.share(RblCategory.BOTH_VALUES)
+        return (share is None, share or 0.0, -s.trips, op is None, op or "")
+
+    return sorted(rows, key=order)

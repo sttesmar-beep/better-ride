@@ -5,11 +5,13 @@ from __future__ import annotations
 import csv
 import io
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -17,11 +19,12 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from better_ride.config import Settings, load_settings
 from better_ride.db import Store
-from better_ride.kpi import Metric
-from better_ride.labels import label_for
+from better_ride.kpi import Metric, RblCategory, summarize, summarize_by_operator
+from better_ride.labels import CATEGORY_LABELS, format_day, format_pct, label_for, operator_label
 from better_ride.logging_setup import get_logger, setup_logging
 from better_ride.model import SourceKey
 from better_ride.security import verify_password
+from better_ride.sources.registry import EV_REPORT_INTERVAL_SECONDS, EV_REPORT_KEY
 
 log = get_logger(__name__)
 
@@ -29,6 +32,29 @@ _TEMPLATES_DIR = Path(__file__).parent / "templates"
 _STATIC_DIR = Path(__file__).parent / "static"
 _SESSION_COOKIE = "br_session"
 _SESSION_MAX_AGE = 12 * 3600
+_LOCAL_TZ = ZoneInfo("Europe/Berlin")
+
+
+def _today_local() -> date:
+    return datetime.now(_LOCAL_TZ).date()
+
+
+def _parse_days(values: list[str]) -> list[date]:
+    days: list[date] = []
+    for value in values:
+        try:
+            days.append(date.fromisoformat(value))
+        except ValueError:
+            continue
+    return days
+
+
+def default_days(available: list[date], today: date) -> list[date]:
+    """Newest complete service day (before today); if there is none, the newest day."""
+    complete = [d for d in available if d < today]
+    if complete:
+        return [max(complete)]
+    return [max(available)] if available else []
 
 
 @dataclass
@@ -54,8 +80,13 @@ class _LoginGate:
         self.locked_until = 0.0
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None) -> FastAPI:
-    """Build the app. ``store`` can be injected for tests."""
+def create_app(
+    settings: Settings | None = None,
+    store: Store | None = None,
+    *,
+    today: Callable[[], date] = _today_local,
+) -> FastAPI:
+    """Build the app. ``store`` and the clock ``today`` can be injected for tests."""
     settings = settings or load_settings()
     setup_logging(settings.log_level)
     serializer = URLSafeTimedSerializer(settings.session_secret, salt="br-session")
@@ -63,6 +94,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     app = FastAPI(title="better-ride", docs_url=None, redoc_url=None)
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    templates.env.filters["pct"] = format_pct
+    templates.env.filters["day"] = format_day
+    templates.env.filters["operator"] = operator_label
     if _STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
@@ -151,6 +185,40 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return templates.TemplateResponse(
             request, "dashboard.html", {"panels": panels, "now": datetime.now(UTC)}
         )
+
+    @app.get("/auswertung", response_class=HTMLResponse)
+    def auswertung(
+        request: Request,
+        tag: list[str] = Query(default=[]),
+        _: None = Depends(require_login_page),
+        db: Store = Depends(get_store),
+    ) -> HTMLResponse:
+        """Stage 4.1: evaluation of the day memory per service day and operator."""
+        key = EV_REPORT_KEY
+        available = db.service_days(key)
+        known = {d for d, _ in available}
+        selected = sorted(d for d in set(_parse_days(tag)) if d in known)
+        if not selected:
+            selected = default_days(sorted(known), today())
+        coverage = db.poll_coverage(
+            key, [d for d, _ in available], interval_seconds=EV_REPORT_INTERVAL_SECONDS
+        )
+        profiles = db.trip_day_profiles(key, selected) if selected else []
+        total = summarize(profiles)
+        context = {
+            "key": key,
+            "available": [{"day": d, "trips": n, "coverage": coverage.get(d)} for d, n in available],
+            "selected": selected,
+            "total": total,
+            "operators": summarize_by_operator(profiles),
+            "categories": list(CATEGORY_LABELS.items()),
+            "complete": RblCategory.BOTH_VALUES,
+            "one_value": RblCategory.ONE_VALUE,
+            "vdv_no_pred": RblCategory.VDV_WITHOUT_PREDICTION,
+            "no_vdv": RblCategory.WITHOUT_VDV,
+            "now": datetime.now(UTC),
+        }
+        return templates.TemplateResponse(request, "auswertung.html", context)
 
     @app.get("/api/kpis")
     def api_kpis(

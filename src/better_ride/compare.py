@@ -18,6 +18,7 @@ from datetime import date, datetime
 from typing import Any
 
 from better_ride.kpi import RblCategory, is_always_zero, rbl_category
+from better_ride.labels import CATEGORY_LABELS
 from better_ride.sources.base import SourceError
 
 WEEKLY_REQUIRED_COLUMNS = (
@@ -194,15 +195,6 @@ def compare_days(
     return result
 
 
-_CATEGORY_LABELS = {
-    RblCategory.WITHOUT_VDV: "Ohne VDV-Ist-Daten",
-    RblCategory.VDV_WITHOUT_PREDICTION: "VDV ohne Prognose",
-    RblCategory.BOTH_VALUES: "Vollständige Prognose",
-    RblCategory.ONE_VALUE: "Unvollständige Prognose",
-    RblCategory.NOT_RATEABLE: "Nicht bewertbar",
-}
-
-
 def _pct(part: int, whole: int) -> str:
     return f"{100 * part / whole:.1f} %" if whole else "-"
 
@@ -225,7 +217,7 @@ def render_report(days: Sequence[DayComparison]) -> str:
         ]
         out += [
             f"| {label} | {d.file_categories[cat]} | {d.memory_categories[cat]} |"
-            for cat, label in _CATEGORY_LABELS.items()
+            for cat, label in CATEGORY_LABELS.items()
         ]
         out += [
             "",

@@ -243,3 +243,52 @@ def test_compare_week_missing_file(tmp_path, monkeypatch) -> None:  # type: igno
 
     monkeypatch.setenv("DATABASE_URL", DB_URL)
     assert main(["compare-week", str(tmp_path / "gibt-es-nicht.csv")]) == 1
+
+
+# --- stage 4.1: summaries from the database ---
+
+
+def test_service_days_newest_first_with_counts(store: Store) -> None:
+    store.upsert_trip_days(KEY, [_rec("A#S", delay=1), _rec("B#S", delay=1)], observed_at=_at(15, 0))
+    store.upsert_trip_days(KEY, [_rec("A#S", delay=1, day=date(2026, 12, 8))], observed_at=_at(15, 0))
+    store.upsert_trip_days(OTHER, [_rec("Z#S", delay=1, day=date(2026, 12, 7))], observed_at=_at(15, 0))
+    assert store.service_days(KEY) == [(DAY, 2), (date(2026, 12, 8), 1)]
+
+
+def test_profiles_match_row_by_row_summary(store: Store) -> None:
+    """Gegenrechnung: grouped in SQL == every row summarized one by one."""
+    import random
+
+    from better_ride.kpi import profile_from_row, summarize, summarize_by_operator
+
+    rng = random.Random(1234)
+    operators = ["Bus GmbH", 'Tram "Ü" & Co; KG', "  ", "100% _Rufbus_", None]
+    records = []
+    for i in range(400):
+        lo = rng.choice([None, 0, 0, 1, -2, 45])
+        hi = None if lo is None else rng.choice([lo, lo + 3, 0])
+        records.append(
+            _rec(
+                f"{i}#S",
+                delay=None,
+                op_full=rng.choice(operators),
+                is_extra=rng.random() < 0.1,
+                has_vdv=rng.random() < 0.85,
+                min_delay=lo,
+                max_delay=hi if hi is None or lo is None or hi >= lo else lo,
+                day=rng.choice([DAY, date(2026, 12, 8)]),
+            )
+        )
+    store.upsert_trip_days(KEY, records, observed_at=_at(15, 0))
+    for extra_poll in range(1, 3):  # some journeys seen up to three times
+        again = [r for r in records if rng.random() < 0.5]
+        store.upsert_trip_days(KEY, again, observed_at=_at(15, 5 * extra_poll))
+
+    days = [DAY, date(2026, 12, 8)]
+    grouped = store.trip_day_profiles(KEY, days)
+    single = [profile_from_row(r) for r in store.trip_days(KEY, days)]
+    assert summarize(grouped) == summarize(single)
+    assert summarize_by_operator(grouped) == summarize_by_operator(single)
+    assert summarize(grouped).trips == 400
+    assert summarize(store.trip_day_profiles(KEY, [DAY])).trips < 400
+    assert store.trip_day_profiles(KEY, []) == []

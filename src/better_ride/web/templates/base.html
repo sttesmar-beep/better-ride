@@ -10,9 +10,9 @@
     <header class="topbar">
         <span class="brand">better-ride</span>
         <span class="tagline">Qualität der Fahrgastinformation &middot; Diagnose</span>
-        {% block nav %}<nav><a href="/">Übersicht</a> <a href="/logout">Abmelden</a></nav>{% endblock %}
+        {% block nav %}<nav><a href="/">Übersicht</a> <a href="/auswertung">Auswertung</a> <a href="/logout">Abmelden</a></nav>{% endblock %}
     </header>
-    <main>
+    <main class="{% block main_class %}{% endblock %}">
         {% block content %}{% endblock %}
     </main>
     {% if now %}

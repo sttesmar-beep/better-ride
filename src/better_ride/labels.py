@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from better_ride.kpi import Metric
+from datetime import date
+
+from better_ride.kpi import Metric, RblCategory
 
 METRIC_LABELS: dict[Metric, str] = {
     Metric.VISIBLE_TRIPS: "Sichtbare Fahrten",
@@ -26,3 +28,37 @@ def label_for(metric: Metric | str) -> str:
         except ValueError:
             return metric
     return METRIC_LABELS.get(metric, str(metric))
+
+
+# Categories of the RBL evaluation, in display order (best first).
+CATEGORY_LABELS: dict[RblCategory, str] = {
+    RblCategory.BOTH_VALUES: "Vollständige Prognose",
+    RblCategory.ONE_VALUE: "Unvollständige Prognose",
+    RblCategory.VDV_WITHOUT_PREDICTION: "VDV ohne Prognose",
+    RblCategory.WITHOUT_VDV: "Ohne VDV-Ist-Daten",
+    RblCategory.NOT_RATEABLE: "Nicht bewertbar",
+}
+
+# Journeys without operator data (extra trips, long distance), as in rbl-auswertung.
+NO_OPERATOR_LABEL = "(Ohne Betreiber / Fernverkehr)"
+
+# Shown instead of a share when there is no basis (operator delivered nothing).
+NOT_RATEABLE_SHORT = "n. b."
+
+_WEEKDAYS = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
+
+
+def format_pct(value: float | None, *, digits: int = 1) -> str:
+    """German percent, e.g. ``62,5 %``; ``n. b.`` for ``None``."""
+    if value is None:
+        return NOT_RATEABLE_SHORT
+    return f"{100 * value:.{digits}f} %".replace(".", ",")
+
+
+def format_day(day: date) -> str:
+    """``Mi 09.12.2026``."""
+    return f"{_WEEKDAYS[day.weekday()]} {day.strftime('%d.%m.%Y')}"
+
+
+def operator_label(operator: str | None) -> str:
+    return operator if operator else NO_OPERATOR_LABEL

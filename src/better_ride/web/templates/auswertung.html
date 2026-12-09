@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}Auswertung &middot; better-ride{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% macro good(share) -%}
+{%- if share is none %}na{% elif share >= 0.8 %}good{% elif share >= 0.5 %}mid{% else %}bad{% endif -%}
+{%- endmacro %}
+{% macro badness(share) -%}
+{%- if share is none %}na{% elif share >= 0.5 %}bad{% elif share >= 0.2 %}mid{% else %}good{% endif -%}
+{%- endmacro %}
+{% block content %}
+<h1>Auswertung Prognosequalität</h1>
+<p class="sub">Quelle {{ key.context }} &middot; {{ key.system_id }} &middot; {{ key.source }} &middot; je Fahrt und Betriebstag aus dem Tagesgedächtnis</p>
+
+{% if not available %}
+<p class="empty">Noch kein Tagesgedächtnis. Sobald der Collector ev_report abgerufen hat, erscheinen hier die Betriebstage.</p>
+{% else %}
+<form class="panel days" method="get" action="/auswertung">
+    <h2>Betriebstage</h2>
+    <div class="daylist">
+    {% for item in available %}
+        <label class="day{% if item.day in selected %} on{% endif %}">
+            <input type="checkbox" name="tag" value="{{ item.day.isoformat() }}" {% if item.day in selected %}checked{% endif %}>
+            <span class="d">{{ item.day | day }}</span>
+            <span class="m">{{ item.trips }} Fahrten &middot; Abdeckung
+            {% if item.coverage is none %}–{% else %}{{ (item.coverage * 100) | round | int }} %{% endif %}</span>
+        </label>
+    {% endfor %}
+    </div>
+    <button type="submit">Anzeigen</button>
+    <p class="hint">Abdeckung = erfolgreiche Abrufe des Tages / erwartete (alle 5 Minuten). Unter 100 % fehlen Fahrten, die nur in den Lücken sichtbar waren.</p>
+</form>
+
+<section class="panel">
+    <h2>Gesamt &middot; {% for d in selected %}{{ d | day }}{% if not loop.last %}, {% endif %}{% endfor %}</h2>
+    <div class="kpis">
+        <div class="kpi"><div class="kpi-value">{{ total.trips }}</div><div class="kpi-label">Fahrten gesamt</div></div>
+        <div class="kpi q-{{ good(total.share(complete)) }}"><div class="kpi-value">{{ total.share(complete) | pct }}</div><div class="kpi-label">Vollständige Prognose</div></div>
+        <div class="kpi q-{{ badness(total.no_realtime_share) }}"><div class="kpi-value">{{ total.no_realtime_share | pct }}</div><div class="kpi-label">Keine Echtzeit in der Auskunft</div></div>
+        <div class="kpi"><div class="kpi-value">{{ total.always_zero_share | pct }}</div><div class="kpi-label">Immer 0 Min.</div></div>
+        <div class="kpi"><div class="kpi-value">{{ total.extra }}</div><div class="kpi-label">Zusatzfahrten</div></div>
+        <div class="kpi"><div class="kpi-value">{{ total.extra_without_prediction }}</div><div class="kpi-label">Zusatzfahrten ohne Prognose</div></div>
+    </div>
+    {% if total.trips %}
+    <div class="bar" role="img" aria-label="Verteilung der Kategorien">
+        {% for cat, label in categories %}{% set n = total.categories[cat] %}{% if n %}<span class="seg c-{{ cat }}" style="width: {{ 100 * n / total.trips }}%" title="{{ label }}: {{ n }}"></span>{% endif %}{% endfor %}
+    </div>
+    <table class="grid small">
+        <thead><tr><th>Kategorie</th><th class="r">Fahrten</th><th class="r">Anteil</th></tr></thead>
+        <tbody>
+        {% for cat, label in categories %}
+            <tr><td><span class="dot c-{{ cat }}"></span>{{ label }}</td><td class="r">{{ total.categories[cat] }}</td><td class="r">{{ total.share(cat) | pct }}</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+</section>
+
+<section class="panel">
+    <h2>Übersicht nach Betreiber &middot; schlechteste vollständige Prognose zuerst</h2>
+    <div class="scroll">
+    <table class="grid">
+        <thead>
+            <tr>
+                <th>Betreiber</th>
+                <th class="r">Fahrten</th>
+                <th class="r">Vollständig</th>
+                <th class="r">Unvollständig</th>
+                <th class="r">VDV ohne Prognose</th>
+                <th class="r">Ohne VDV</th>
+                <th class="r">Keine Echtzeit</th>
+                <th class="r">Immer 0 Min.</th>
+                <th class="r">Zusatz&shy;fahrten</th>
+                <th class="r">Zusatz ohne Prognose</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for op, s in operators %}
+            <tr>
+                <td>{{ op | operator }}</td>
+                <td class="r">{{ s.trips }}</td>
+                <td class="r q-{{ good(s.share(complete)) }}">{{ s.share(complete) | pct }}</td>
+                <td class="r">{{ s.share(one_value) | pct }}</td>
+                <td class="r q-{{ badness(s.share(vdv_no_pred)) }}">{{ s.share(vdv_no_pred) | pct }}</td>
+                <td class="r q-{{ badness(s.share(no_vdv)) }}">{{ s.share(no_vdv) | pct }}</td>
+                <td class="r q-{{ badness(s.no_realtime_share) }}">{{ s.no_realtime_share | pct }}</td>
+                <td class="r">{{ s.always_zero_share | pct }}</td>
+                <td class="r">{{ s.extra }}</td>
+                <td class="r">{{ s.extra_without_prediction }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    <p class="hint">n. b. = nicht bewertbar: Der Betreiber hat für keine Fahrt VDV-Ist-Daten geliefert, ein Prognoseanteil hätte keine Grundlage.
+    Immer 0 Min. = Prognose formal vorhanden, aber bei mindestens 2 Abrufen genau 0 (vermutlich nur Fahrplan).</p>
+</section>
+{% endif %}
+{% endblock %}
