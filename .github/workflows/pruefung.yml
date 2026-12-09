@@ -32,7 +32,7 @@ jobs:
     env:
       BETTER_RIDE_TEST_DATABASE_URL: postgresql://better_ride:better_ride@localhost:5432/better_ride
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
