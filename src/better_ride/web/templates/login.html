@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Anmelden &middot; better-ride{% endblock %}
+{% block nav %}{% endblock %}
+{% block content %}
+<section class="login">
+    <h1>Anmelden</h1>
+    {% if error %}<p class="error">{{ error }}</p>{% endif %}
+    <form method="post" action="/login">
+        <label>Passwort
+            <input type="password" name="password" autocomplete="current-password" autofocus required>
+        </label>
+        <button type="submit">Anmelden</button>
+    </form>
+</section>
+{% endblock %}

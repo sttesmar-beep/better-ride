@@ -1,0 +1,58 @@
+# better-ride
+
+**Zweck:** Echtzeit-Diagnose- und Auswertetool für die **Qualität der Fahrgastinformation** und die
+**Fehlersuche** (nach dem Vorbild von oepnvpulse). Ein Collector ruft die Quellen regelmäßig ab, berechnet
+Kennzahlen (sichtbare Fahrten, ohne Prognose, Verspätungen, Zusatz-/Doppelfahrten, …) und speichert sie
+im 15-Minuten-Raster in Postgres. Die Web-App zeigt Live-Kennzahlen und Verläufe je Kontext (hrt1, hrt2, …).
+
+## Lokal starten
+```bash
+uv sync
+docker compose up -d db                     # lokales Postgres (oder eigenes Postgres)
+cp .env.beispiel .env                       # Werte eintragen; .env ist git-ignoriert
+export BETTER_RIDE_ENV_FILE=$PWD/.env
+uv run python -m better_ride init-db        # Schema anlegen
+uv run python -m better_ride collect        # Collector (eigenes Terminal)
+uv run python -m better_ride serve          # Web-App auf http://127.0.0.1:8000
+```
+Passwort-Hash für die Anmeldung erzeugen: `uv run python -m better_ride hash-password` und als
+`APP_PASSWORD_HASH` eintragen. Ohne Hash ist die App offen (nur für lokal gedacht).
+
+## Prüfen (wie in der CI)
+```bash
+uv run ruff format --check .
+uv run ruff check .
+uv run mypy
+uv run pytest
+```
+Die Datenbank-Integrationstests laufen nur mit einer **Wegwerf**-Datenbank (sie leeren die Tabellen):
+`BETTER_RIDE_TEST_DATABASE_URL=postgresql://… uv run pytest`. Die CI startet dafür ein eigenes Postgres.
+
+## Aufbau
+| Bereich | Ordner/Dateien |
+|---|---|
+| Datenmodell, Kennzahlen | `src/better_ride/model.py`, `src/better_ride/kpi.py` (einzige Stelle für Kennzahlen) |
+| Quellen-Adapter | `src/better_ride/sources/` (`base.py` Schnittstelle, `hapi.py` RMV, `registry.py`) |
+| Collector | `src/better_ride/collector/` |
+| Datenbank | `src/better_ride/db/` (`schema.sql`, `store.py`) |
+| Web-App | `src/better_ride/web/` |
+| Tests | `tests/` |
+| Werkzeuge/Betrieb | `tools/` |
+| Doku | `docs/` |
+
+## Quellen
+| Quelle | Status |
+|---|---|
+| RMV HAPI (HAFAS ReST) | Adapter vorhanden; Parser muss beim ersten Live-Abruf gegengeprüft werden |
+| ev_report, RTCockpit (intern) | vorgesehen, Adapter folgt bei Zugang |
+| GTFS-RT, VDV/Mobilithek, eigene RBL-Daten | vorgesehen |
+
+## Betrieb
+Update, Sicherung und Ernstfall: siehe [`docs/betrieb.md`](docs/betrieb.md) (wird in Schritt 4 ausgefüllt).
+
+## Code-Stil
+ruff (Format + Linter) und mypy (strict), Konfiguration in `pyproject.toml`, in der CI erzwungen.
+Namen im Code englisch, Oberfläche und Doku deutsch.
+
+## Entscheidungen
+Siehe [`docs/entscheidungen.md`](docs/entscheidungen.md).

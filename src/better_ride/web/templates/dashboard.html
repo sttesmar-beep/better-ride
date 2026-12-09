@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Übersicht &middot; better-ride{% endblock %}
+{% block content %}
+<h1>Live-Übersicht</h1>
+{% if not panels %}
+<p class="empty">Noch keine Daten. Sobald der Collector einen erfolgreichen Abruf hatte,
+erscheinen hier die Kennzahlen je Kontext und Quelle.</p>
+{% endif %}
+{% for panel in panels %}
+<section class="panel">
+    <h2>{{ panel.key.context }} &middot; {{ panel.key.system_id }} &middot; {{ panel.key.source }}</h2>
+    <div class="kpis">
+        {% for row in panel.rows %}
+        <div class="kpi">
+            <div class="kpi-value">{{ row.value if row.value is not none else '-' }}</div>
+            <div class="kpi-label">{{ row.label }}</div>
+        </div>
+        {% endfor %}
+    </div>
+    <p class="links">
+        CSV:
+        <a href="/export/history.csv?context={{ panel.key.context }}&system_id={{ panel.key.system_id }}&source={{ panel.key.source }}&metric=visible_trips&days=4">Sichtbare Fahrten</a>
+    </p>
+</section>
+{% endfor %}
+{% endblock %}

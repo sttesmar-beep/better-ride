@@ -1,0 +1,79 @@
+"""Normalized domain model shared by every source adapter.
+
+Every adapter maps its raw payload onto :class:`Trip`, so the KPI computation
+(:mod:`better_ride.kpi`) never needs to know which source the data came from.
+
+Interpretation rules carried over from oepnvpulse (see docs/entscheidungen.md):
+
+* Source IDs are *system-local*. The same number in two sources is not the
+  same vehicle/trip. The stable anchor across sources is the FID suffix
+  (``fid_suffix``), not ``source_id``.
+* Absence of a trip does not by itself mean a cancellation.
+* If a fetch hit the row limit, absence is explicitly *not* interpretable;
+  the collector records ``limit_hit`` so KPIs from such a snapshot can be
+  flagged instead of silently trusted.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Trip:
+    """One visible trip in a single source snapshot, normalized.
+
+    All fields are optional except the identity hints, because sources differ
+    in what they expose. ``None`` means "source did not say", which is
+    deliberately distinct from a concrete value (e.g. ``delay_minutes=None``
+    "no prediction" vs ``delay_minutes=0`` "on time").
+    """
+
+    # --- identity (all system-local except fid_suffix) ---
+    source_id: str | None = None
+    fid_suffix: str | None = None
+    line: str | None = None
+
+    # --- schedule / operator data ("op_*" in ev_report) ---
+    has_operator_data: bool = False
+
+    # --- realtime / prediction ---
+    has_vdv: bool = False
+    has_prediction: bool = False
+    delay_minutes: int | None = None
+    ever_predicted: bool = True
+
+    # --- classification ---
+    is_extra: bool = False
+    is_mandatory: bool = False
+
+    # --- timing ---
+    start_time: str | None = None
+    last_seen: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SourceKey:
+    """Identifies which diagnostic context / collector / source a snapshot belongs to.
+
+    ``context`` (e.g. ``hrt1``, ``hrt2``) and ``system_id`` (the logical
+    collector data room) are two independent dimensions, n:m related, exactly
+    as oepnvpulse states. Keeping them separate from the start makes the tool
+    multi-tenant without a later schema change.
+    """
+
+    context: str
+    system_id: str
+    source: str  # "hapi", "ev_report", "rtcockpit", "gtfs_rt", ...
+
+
+@dataclass(frozen=True, slots=True)
+class FetchResult:
+    """What a source adapter returns for one poll."""
+
+    key: SourceKey
+    trips: list[Trip] = field(default_factory=list)
+    row_limit: int | None = None
+    limit_hit: bool = False
+    observed_at: datetime | None = None

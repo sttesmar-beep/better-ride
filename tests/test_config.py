@@ -1,0 +1,47 @@
+"""Config loading, incl. the redirectable env-file path (tests touch no real files)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from better_ride.config import ENV_FILE_VAR, load_env_file, load_settings
+
+
+def test_env_file_parsing_handles_comments_quotes_umlauts(tmp_path: Path) -> None:
+    env = tmp_path / "test.env"
+    env.write_text(
+        "# Kommentar\n"
+        "DATABASE_URL=postgresql://u:p@h/db\n"
+        'SESSION_SECRET="mit=Gleichheitszeichen"\n'
+        "RMV_HAPI_ACCESS_ID=\n"
+        "LEER\n",
+        encoding="utf-8",
+    )
+    values = load_env_file(env)
+    assert values["DATABASE_URL"] == "postgresql://u:p@h/db"
+    assert values["SESSION_SECRET"] == "mit=Gleichheitszeichen"
+    assert values["RMV_HAPI_ACCESS_ID"] == ""
+    assert "LEER" not in values
+
+
+def test_missing_env_file_is_empty(tmp_path: Path) -> None:
+    assert load_env_file(tmp_path / "nope.env") == {}
+
+
+def test_settings_read_from_redirected_file(monkeypatch, tmp_path: Path) -> None:
+    env = tmp_path / "secret.env"
+    env.write_text("RMV_HAPI_ACCESS_ID=abc-123\nLOG_LEVEL=DEBUG\n", encoding="utf-8")
+    monkeypatch.delenv("RMV_HAPI_ACCESS_ID", raising=False)
+    monkeypatch.setenv(ENV_FILE_VAR, str(env))
+    settings = load_settings()
+    assert settings.hapi_access_id == "abc-123"
+    assert settings.hapi_configured
+    assert settings.log_level == "DEBUG"
+
+
+def test_env_variable_wins_over_file(monkeypatch, tmp_path: Path) -> None:
+    env = tmp_path / "secret.env"
+    env.write_text("LOG_LEVEL=DEBUG\n", encoding="utf-8")
+    monkeypatch.setenv(ENV_FILE_VAR, str(env))
+    monkeypatch.setenv("LOG_LEVEL", "WARNING")
+    assert load_settings().log_level == "WARNING"

@@ -1,0 +1,61 @@
+# Automatische Pruefung bei jedem Push und Pull Request:
+# Format, Linter, Typpruefung, Tests.
+name: Prüfung
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pruefung:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Wegwerf-Postgres nur fuer die Integrationstests (Tabellen werden geleert).
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: better_ride
+          POSTGRES_PASSWORD: better_ride
+          POSTGRES_DB: better_ride
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U better_ride"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      BETTER_RIDE_TEST_DATABASE_URL: postgresql://better_ride:better_ride@localhost:5432/better_ride
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: uv einrichten
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.11.32"
+          enable-cache: true
+
+      - name: Python 3.12
+        run: uv python install 3.12
+
+      - name: Abhaengigkeiten (gesperrt) installieren
+        run: uv sync --frozen --no-progress
+
+      - name: Format pruefen
+        run: uv run ruff format --check .
+
+      - name: Linter
+        run: uv run ruff check .
+
+      - name: Typpruefung
+        run: uv run mypy
+
+      - name: Tests
+        run: uv run pytest
