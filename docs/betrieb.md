@@ -12,7 +12,7 @@ Alle Befehle als root auf dem Server, kopierbar, in Reihenfolge.
 | Update-Befehl | `/usr/local/sbin/better-ride-update` (Kopie von `tools/update.sh`, gehört root) |
 | Protokolle | Update: `/var/log/better-ride-update/` (die letzten 20) · Dienste: `journalctl -u better-ride-web -u better-ride-collector` |
 | Sicherungen | `/var/backups/better-ride/` (die neuesten 14, Status in `STATUS`), Kopie per SSH an `BACKUP_REMOTE`; Befehle `better-ride-backup`, `better-ride-restore-check`; Protokolle `/var/log/better-ride-backup/` |
-| Benachrichtigung | **offen** (Kanal noch nicht entschieden); Fehlschläge sieht man mit `systemctl --failed` und in der `STATUS`-Datei |
+| Benachrichtigung | **bewusst keine** (Entscheidung 2026-12-09); Fehlschläge selbst nachsehen, siehe „Zustand prüfen“ |
 
 ## Zustand prüfen
 Dienste:
@@ -26,6 +26,10 @@ sudo -u postgres psql -d better_ride -c "SELECT DISTINCT ON (source) source, obs
 Fehler des Collectors seit heute:
 ```bash
 journalctl -u better-ride-collector --since today --no-pager | grep -iE "error|unexpected|traceback" | tail -20
+```
+Fehlgeschlagene Sicherung, Probe-Wiederherstellung oder Dienste (ohne Benachrichtigung regelmäßig selbst ansehen):
+```bash
+systemctl --failed --no-pager; cat /var/backups/better-ride/STATUS
 ```
 Tagesgedächtnis und Platz:
 ```bash
