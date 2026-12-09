@@ -1,0 +1,12 @@
+{% macro good(share) -%}
+{%- if share is none %}na{% elif share >= 0.8 %}good{% elif share >= 0.5 %}mid{% else %}bad{% endif -%}
+{%- endmacro %}
+{% macro badness(share) -%}
+{%- if share is none %}na{% elif share >= 0.5 %}bad{% elif share >= 0.2 %}mid{% else %}good{% endif -%}
+{%- endmacro %}
+{% macro summary_cells(s, complete, one_value, vdv_no_pred) -%}
+<td class="r">{{ s.trips }}</td>
+<td class="r q-{{ good(s.share(complete)) }}">{{ s.share(complete) | pct }}</td>
+<td class="r">{{ s.share(one_value) | pct }}</td>
+<td class="r q-{{ badness(s.share(vdv_no_pred)) }}">{{ s.share(vdv_no_pred) | pct }}</td>
+{%- endmacro %}

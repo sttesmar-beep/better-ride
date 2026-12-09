@@ -10,7 +10,7 @@ The metric set mirrors the oepnvpulse live key figures.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -196,6 +196,8 @@ class TripDayProfile:
     zero_only: bool  # smallest and largest delay both exactly 0
     sightings: int  # capped at ALWAYS_ZERO_MIN_SIGHTINGS (more makes no difference)
     count: int = 1
+    line: str | None = None  # only filled when grouped by line
+    quelle: str | None = None  # only filled when grouped by ITCS/RBL source
 
 
 def profile_from_row(row: Mapping[str, Any]) -> TripDayProfile:
@@ -209,6 +211,8 @@ def profile_from_row(row: Mapping[str, Any]) -> TripDayProfile:
         has_max=hi is not None,
         zero_only=lo == 0 and hi == 0,
         sightings=min(int(row["sightings"]), ALWAYS_ZERO_MIN_SIGHTINGS),
+        line=(row.get("line") or "").strip() or None,
+        quelle=(row.get("quelle") or "").strip() or None,
     )
 
 
@@ -228,6 +232,7 @@ class TripDaySummary:
     trips: int = 0
     categories: Counter[RblCategory] = field(default_factory=Counter)
     always_zero: int = 0
+    always_zero_basis: int = 0  # complete predictions seen at least twice
     extra: int = 0
     extra_without_prediction: int = 0
 
@@ -253,6 +258,11 @@ class TripDaySummary:
         return sum(self.categories[c] for c in _NO_PREDICTION) / self.trips
 
     @property
+    def always_zero_share_of_basis(self) -> float | None:
+        """ "Immer 0 Min." among complete predictions seen at least twice (its own view)."""
+        return self.always_zero / self.always_zero_basis if self.always_zero_basis else None
+
+    @property
     def always_zero_share(self) -> float | None:
         if not self.trips or self._no_basis:
             return None
@@ -268,6 +278,8 @@ def summarize(profiles: Iterable[TripDayProfile]) -> TripDaySummary:
         summary.categories[category] += p.count
         if is_always_zero(0 if p.zero_only else None, 0 if p.zero_only else None, p.sightings):
             summary.always_zero += p.count
+        if category == RblCategory.BOTH_VALUES and p.sightings >= ALWAYS_ZERO_MIN_SIGHTINGS:
+            summary.always_zero_basis += p.count
         if p.is_extra:
             summary.extra += p.count
             if category in _NO_PREDICTION:
@@ -275,21 +287,66 @@ def summarize(profiles: Iterable[TripDayProfile]) -> TripDaySummary:
     return summary
 
 
-def summarize_by_operator(profiles: Iterable[TripDayProfile]) -> list[tuple[str | None, TripDaySummary]]:
-    """One summary per operator, worst complete-prediction share first.
+def summarize_by[K: Hashable](
+    profiles: Iterable[TripDayProfile], key: Callable[[TripDayProfile], K]
+) -> list[tuple[K, TripDaySummary]]:
+    """One summary per group, worst complete-prediction share first.
 
     Order: share of complete predictions ascending (no basis last), then more
-    trips first, then operator name; journeys without operator (``None``) last
-    among equals. Deterministic.
+    trips first, then the group key (``None`` parts after named ones).
+    Deterministic.
     """
-    groups: dict[str | None, list[TripDayProfile]] = {}
+    groups: dict[K, list[TripDayProfile]] = {}
     for p in profiles:
-        groups.setdefault(p.operator, []).append(p)
-    rows = [(op, summarize(ps)) for op, ps in groups.items()]
+        groups.setdefault(key(p), []).append(p)
+    rows = [(k, summarize(ps)) for k, ps in groups.items()]
 
-    def order(item: tuple[str | None, TripDaySummary]) -> tuple[int, float, int, int, str]:
-        op, s = item
+    def name_order(k: K) -> tuple[tuple[bool, str], ...]:
+        parts = k if isinstance(k, tuple) else (k,)
+        return tuple((part is None, str(part or "")) for part in parts)
+
+    def order(item: tuple[K, TripDaySummary]) -> tuple[bool, float, int, tuple[tuple[bool, str], ...]]:
+        k, s = item
         share = s.share(RblCategory.BOTH_VALUES)
-        return (share is None, share or 0.0, -s.trips, op is None, op or "")
+        return (share is None, share or 0.0, -s.trips, name_order(k))
 
     return sorted(rows, key=order)
+
+
+def summarize_by_operator(profiles: Iterable[TripDayProfile]) -> list[tuple[str | None, TripDaySummary]]:
+    """One summary per operator (``None`` = without operator), worst first."""
+    return summarize_by(profiles, lambda p: p.operator)
+
+
+def exclude_operators(
+    profiles: Sequence[TripDayProfile], hidden: Collection[str]
+) -> tuple[list[TripDayProfile], int]:
+    """Drop blacklisted operators. Returns (kept profiles, number of hidden journeys)."""
+    if not hidden:
+        return list(profiles), 0
+    kept = [p for p in profiles if p.operator not in hidden]
+    return kept, sum(p.count for p in profiles if p.operator in hidden)
+
+
+def with_vdv_only(profiles: Iterable[TripDayProfile]) -> list[TripDayProfile]:
+    """Journeys with VDV data only: without VDV there is no ITCS/RBL source to group by."""
+    return [p for p in profiles if p.has_vdv]
+
+
+def rank_always_zero[K: Hashable](
+    rows: Iterable[tuple[K, TripDaySummary]], *, min_basis: int
+) -> list[tuple[K, TripDaySummary]]:
+    """Groups with at least ``min_basis`` complete predictions (seen twice), most
+    "Immer 0 Min." first; ties: larger basis first, then the key. Deterministic."""
+    kept = [(k, s) for k, s in rows if s.always_zero_basis >= max(1, min_basis)]
+
+    def order(item: tuple[K, TripDaySummary]) -> tuple[float, int, str]:
+        k, s = item
+        return (-(s.always_zero_share_of_basis or 0.0), -s.always_zero_basis, repr(k))
+
+    return sorted(kept, key=order)
+
+
+def row_category(row: Mapping[str, Any]) -> RblCategory:
+    """Category of a single ``trip_day`` row (same rule as for the summaries)."""
+    return profile_category(profile_from_row(row))

@@ -1,12 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Auswertung &middot; better-ride{% endblock %}
 {% block main_class %}wide{% endblock %}
-{% macro good(share) -%}
-{%- if share is none %}na{% elif share >= 0.8 %}good{% elif share >= 0.5 %}mid{% else %}bad{% endif -%}
-{%- endmacro %}
-{% macro badness(share) -%}
-{%- if share is none %}na{% elif share >= 0.5 %}bad{% elif share >= 0.2 %}mid{% else %}good{% endif -%}
-{%- endmacro %}
+{% from "_quality.html" import good, badness %}
 {% block content %}
 <h1>Auswertung Prognosequalität</h1>
 <p class="sub">Quelle {{ key.context }} &middot; {{ key.system_id }} &middot; {{ key.source }} &middot; je Fahrt und Betriebstag aus dem Tagesgedächtnis</p>
@@ -14,8 +9,13 @@
 {% if not available %}
 <p class="empty">Noch kein Tagesgedächtnis. Sobald der Collector ev_report abgerufen hat, erscheinen hier die Betriebstage.</p>
 {% else %}
+<nav class="tabs">
+{% for v, label in views.items() %}<a href="/auswertung?ansicht={{ v }}&amp;{{ day_qs }}"{% if v == view %} class="on" aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+<a class="aside" href="/auswertung/blacklist?{{ day_qs }}">Blacklist{% if hidden_ops %} ({{ hidden_ops | length }}){% endif %}</a>
+</nav>
 <form class="panel days" method="get" action="/auswertung">
     <h2>Betriebstage</h2>
+    <input type="hidden" name="ansicht" value="{{ view }}">
     <div class="daylist">
     {% for item in available %}
         <label class="day{% if item.day in selected %} on{% endif %}">
@@ -30,6 +30,10 @@
     <p class="hint">Abdeckung = erfolgreiche Abrufe des Tages / erwartete (alle 5 Minuten). Unter 100 % fehlen Fahrten, die nur in den Lücken sichtbar waren.</p>
 </form>
 
+{% if hidden_trips %}
+<p class="notice">{{ hidden_trips }} Fahrten von {{ hidden_ops | length }} Betreiber{% if hidden_ops | length != 1 %}n{% endif %} der <a href="/auswertung/blacklist?{{ day_qs }}">Blacklist</a> sind ausgeblendet und nirgends mitgezählt.</p>
+{% endif %}
+{% if view == "betreiber" %}
 <section class="panel">
     <h2>Gesamt &middot; {% for d in selected %}{{ d | day }}{% if not loop.last %}, {% endif %}{% endfor %}</h2>
     <div class="kpis">
@@ -55,44 +59,9 @@
     {% endif %}
 </section>
 
-<section class="panel">
-    <h2>Übersicht nach Betreiber &middot; schlechteste vollständige Prognose zuerst</h2>
-    <div class="scroll">
-    <table class="grid">
-        <thead>
-            <tr>
-                <th>Betreiber</th>
-                <th class="r">Fahrten</th>
-                <th class="r">Vollständig</th>
-                <th class="r">Unvollständig</th>
-                <th class="r">VDV ohne Prognose</th>
-                <th class="r">Ohne VDV</th>
-                <th class="r">Keine Echtzeit</th>
-                <th class="r">Immer 0 Min.</th>
-                <th class="r">Zusatz&shy;fahrten</th>
-                <th class="r">Zusatz ohne Prognose</th>
-            </tr>
-        </thead>
-        <tbody>
-        {% for op, s in operators %}
-            <tr>
-                <td>{{ op | operator }}</td>
-                <td class="r">{{ s.trips }}</td>
-                <td class="r q-{{ good(s.share(complete)) }}">{{ s.share(complete) | pct }}</td>
-                <td class="r">{{ s.share(one_value) | pct }}</td>
-                <td class="r q-{{ badness(s.share(vdv_no_pred)) }}">{{ s.share(vdv_no_pred) | pct }}</td>
-                <td class="r q-{{ badness(s.share(no_vdv)) }}">{{ s.share(no_vdv) | pct }}</td>
-                <td class="r q-{{ badness(s.no_realtime_share) }}">{{ s.no_realtime_share | pct }}</td>
-                <td class="r">{{ s.always_zero_share | pct }}</td>
-                <td class="r">{{ s.extra }}</td>
-                <td class="r">{{ s.extra_without_prediction }}</td>
-            </tr>
-        {% endfor %}
-        </tbody>
-    </table>
-    </div>
-    <p class="hint">n. b. = nicht bewertbar: Der Betreiber hat für keine Fahrt VDV-Ist-Daten geliefert, ein Prognoseanteil hätte keine Grundlage.
-    Immer 0 Min. = Prognose formal vorhanden, aber bei mindestens 2 Abrufen genau 0 (vermutlich nur Fahrplan).</p>
-</section>
+{% else %}
+<p class="summary">Gesamt {% for d in selected %}{{ d | day }}{% if not loop.last %}, {% endif %}{% endfor %}: <b>{{ total.trips }}</b> Fahrten &middot; <b>{{ total.share(complete) | pct }}</b> vollständige Prognose &middot; <b>{{ total.no_realtime_share | pct }}</b> keine Echtzeit &middot; <b>{{ total.always_zero_share | pct }}</b> immer 0 Min.</p>
+{% endif %}
+{% include "auswertung_" ~ view ~ ".html" %}
 {% endif %}
 {% endblock %}

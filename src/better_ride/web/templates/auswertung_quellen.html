@@ -1,0 +1,30 @@
+{% from "_quality.html" import summary_cells %}
+<section class="panel">
+    <h2>ITCS/RBL-Quellen &middot; nur Fahrten mit VDV-Ist-Daten</h2>
+    <div class="scroll">
+    <table class="grid">
+        <thead><tr><th>Quelle</th><th class="r">Fahrten</th><th class="r">Vollständig</th><th class="r">Unvollständig</th><th class="r">VDV ohne Prognose</th><th class="r">Immer 0 Min.</th></tr></thead>
+        <tbody>
+        {% for quelle, s in sources %}
+            <tr><td>{{ quelle or "(ohne Quelle)" }}</td>{{ summary_cells(s, complete, one_value, vdv_no_pred) }}<td class="r">{{ s.always_zero_share | pct }}</td></tr>
+        {% else %}
+            <tr><td colspan="6" class="empty">Keine Fahrten mit VDV-Ist-Daten.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    <p class="hint">Ohne VDV-Ist-Daten gibt es keine Quelle; diese Fahrten fehlen hier absichtlich (siehe Betreiber).</p>
+</section>
+<section class="panel">
+    <h2>Quelle &times; Betreiber</h2>
+    <div class="scroll">
+    <table class="grid">
+        <thead><tr><th>Quelle</th><th>Betreiber</th><th class="r">Fahrten</th><th class="r">Vollständig</th><th class="r">Unvollständig</th><th class="r">VDV ohne Prognose</th><th class="r">Immer 0 Min.</th></tr></thead>
+        <tbody>
+        {% for (quelle, op), s in source_operators %}
+            <tr><td>{{ quelle or "(ohne Quelle)" }}</td><td>{{ op | operator }}</td>{{ summary_cells(s, complete, one_value, vdv_no_pred) }}<td class="r">{{ s.always_zero_share | pct }}</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</section>

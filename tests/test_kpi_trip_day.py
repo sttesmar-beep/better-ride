@@ -132,3 +132,89 @@ def test_profile_from_row() -> None:
     )
     assert profile_from_row({**row, "op_full": "  "}).operator is None
     assert profile_from_row({**row, "min_delay": None}).zero_only is False
+
+
+# --- stage 4.2 and blacklist ---
+
+from better_ride.kpi import exclude_operators, summarize_by, with_vdv_only  # noqa: E402
+
+
+def test_summarize_by_line_worst_first() -> None:
+    profiles = [
+        TripDayProfile("Bus GmbH", False, True, True, True, False, 2, 5, line="X1"),
+        TripDayProfile("Bus GmbH", False, True, False, False, False, 2, 5, line="X1"),  # X1: 50 %
+        TripDayProfile("Bus GmbH", False, True, True, True, False, 2, 3, line="7"),  # 7: 100 %
+        TripDayProfile(
+            "Tram AG", False, True, False, False, False, 2, 2, line="7"
+        ),  # other operator, same line
+    ]
+    rows = summarize_by(profiles, lambda p: (p.operator, p.line))
+    assert [k for k, _ in rows] == [("Tram AG", "7"), ("Bus GmbH", "X1"), ("Bus GmbH", "7")]
+    assert [s.trips for _, s in rows] == [2, 10, 3]
+
+
+def test_always_zero_basis_is_complete_predictions_seen_twice() -> None:
+    s = summarize(
+        [
+            _p(zero=True, sightings=2, n=2),  # basis + always zero
+            _p(sightings=2, n=3),  # basis
+            _p(sightings=1, n=4),  # seen once: not basis
+            _p(lo=False, hi=False, n=5),  # no prediction: not basis
+        ]
+    )
+    assert s.always_zero_basis == 5
+    assert s.always_zero_share_of_basis == pytest.approx(2 / 5)
+    assert summarize([_p(sightings=1)]).always_zero_share_of_basis is None
+
+
+def test_exclude_operators_counts_what_is_hidden() -> None:
+    profiles = [_p("A", n=3), _p("B", n=4), _p(None, n=2)]
+    kept, hidden = exclude_operators(profiles, {"B", "gibt es nicht"})
+    assert [p.operator for p in kept] == ["A", None]
+    assert hidden == 4
+    assert exclude_operators(profiles, set()) == (profiles, 0)
+
+
+def test_with_vdv_only() -> None:
+    profiles = [_p(n=3), _p(vdv=False, lo=False, hi=False, n=4)]
+    assert [p.count for p in with_vdv_only(profiles)] == [3]
+
+
+def test_rank_always_zero_most_suspicious_first_with_min_basis() -> None:
+    from better_ride.kpi import rank_always_zero, summarize_by
+
+    profiles = [
+        _p("A", n=8),
+        _p("A", zero=True, n=2),  # 2 of 10 = 20 %
+        _p("B", zero=True, n=3),  # 3 of 3 = 100 %, but basis 3 below minimum 5
+        _p("C", zero=True, n=5),
+        _p("C", n=5),  # 5 of 10 = 50 %
+        _p("D", n=10),  # 0 of 10
+        _p("E", lo=False, n=20),  # no basis at all
+    ]
+    rows = rank_always_zero(summarize_by(profiles, lambda p: p.operator), min_basis=5)
+    assert [k for k, _ in rows] == ["C", "A", "D"]
+    assert [s.always_zero_share_of_basis for _, s in rows] == [0.5, 0.2, 0.0]
+    assert [k for k, _ in rank_always_zero(summarize_by(profiles, lambda p: p.operator), min_basis=1)] == [
+        "B",
+        "C",
+        "A",
+        "D",
+    ]
+
+
+def test_row_category_matches_profile_category() -> None:
+    from better_ride.kpi import row_category
+
+    row = {
+        "op_full": "X",
+        "is_extra": False,
+        "has_vdv": True,
+        "min_delay": 0,
+        "max_delay": None,
+        "sightings": 3,
+    }
+    assert row_category(row) == RblCategory.ONE_VALUE
+    assert row_category({**row, "has_vdv": False, "max_delay": None, "min_delay": None}) == (
+        RblCategory.WITHOUT_VDV
+    )

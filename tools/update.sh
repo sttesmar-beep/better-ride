@@ -119,7 +119,7 @@ say "2/6 Pakete"
 (cd "$APP_DIR" && as_user "$UV" sync --frozen --quiet) || rollback "Pakete (uv sync) fehlgeschlagen"
 
 say "3/6 Tests"
-(cd "$APP_DIR" && as_user "$UV" run --frozen pytest -q -p no:cacheprovider) || rollback "Tests fehlgeschlagen"
+(cd "$APP_DIR" && as_user "$UV" run --frozen pytest -q -rfE -p no:cacheprovider) || rollback "Tests fehlgeschlagen"
 
 say "4/6 Datenbankschema (init-db)"
 $APP_RUN "$PYTHON" -m better_ride init-db || rollback "init-db fehlgeschlagen"

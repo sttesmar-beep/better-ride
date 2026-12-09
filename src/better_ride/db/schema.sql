@@ -75,3 +75,11 @@ CREATE TABLE IF NOT EXISTS trip_day (
 );
 
 CREATE INDEX IF NOT EXISTS trip_day_by_day ON trip_day (service_day);
+
+-- Operators hidden from every evaluation (simple blacklist, decision 2026-12-09).
+-- Versions and change log follow with the master data (stage 4.4).
+CREATE TABLE IF NOT EXISTS operator_blacklist (
+    operator   TEXT        PRIMARY KEY,  -- op_full, trimmed
+    comment    TEXT        NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

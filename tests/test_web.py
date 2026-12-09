@@ -125,25 +125,80 @@ class EvalStore(FakeStore):
         super().__init__()
         self.days = days if days is not None else [(date(2026, 12, 9), 9), (date(2026, 12, 8), 21)]
         self.asked: list[list[date]] = []
+        self.grouped: list[tuple[str, ...]] = []
+        self.searched: list[str] = []
+        self.listed: dict[str, str] = {}
 
     def service_days(self, key: SourceKey) -> list[tuple[date, int]]:
         return list(self.days) if key == EV_REPORT_KEY else []
 
-    def trip_day_profiles(self, key: SourceKey, days: list[date]) -> list[TripDayProfile]:
+    def trip_day_profiles(
+        self, key: SourceKey, days: list[date], *, by: tuple[str, ...] = ()
+    ) -> list[TripDayProfile]:
         self.asked.append(list(days))
+        self.grouped.append(tuple(by))
+        with_line, with_quelle = "line" in by, "quelle" in by
 
         def p(
-            op: str | None, n: int, *, vdv: bool = True, pred: bool = True, extra: bool = False
+            op: str | None,
+            n: int,
+            *,
+            vdv: bool = True,
+            pred: bool = True,
+            extra: bool = False,
+            zero: bool = False,
+            line: str = "1",
+            quelle: str = "ITCS-A",
         ) -> TripDayProfile:
-            return TripDayProfile(op, extra, vdv, pred, pred, False, 2, n)
+            return TripDayProfile(
+                op,
+                extra,
+                vdv,
+                pred,
+                pred,
+                zero,
+                2,
+                n,
+                line=line if with_line else None,
+                quelle=(quelle if vdv else None) if with_quelle else None,
+            )
 
         return [
             p("Gute Bus GmbH", 9),
-            p("Gute Bus GmbH", 1, pred=False),
-            p('Schlecht & "Co"', 1),
-            p('Schlecht & "Co"', 3, pred=False),
+            p("Gute Bus GmbH", 1, pred=False, line="2"),
+            p('Schlecht & "Co"', 1, zero=True, quelle="RBL <B>"),
+            p('Schlecht & "Co"', 3, pred=False, line="X_1", quelle="RBL <B>"),
             p(None, 2, vdv=False, pred=False, extra=True),
         ]
+
+    def search_trip_days(
+        self, key: SourceKey, days: list[date], text: str, *, limit: int = 50_000
+    ) -> list[dict[str, object]]:
+        self.searched.append(text)
+
+        def row(i: int, op: str, *, delay: int | None, vdv: bool = True) -> dict[str, object]:
+            return {
+                "service_day": days[0], "journey_key": f"{i}#S", "fid": f"{i}#S", "line": "X_1",
+                "op_full": op, "quelle": "RBL <B>", "first_stop_name": "Start", "first_departure": "07:00",
+                "last_stop_name": "Ziel", "last_arrival": "08:00", "is_extra": False, "has_vdv": vdv,
+                "min_delay": delay, "max_delay": delay, "sightings": 3,
+            }  # fmt: skip
+
+        rows = [row(1, "Gute Bus GmbH", delay=2), row(2, 'Schlecht & "Co"', delay=None)]
+        rows += [row(i, "Viel AG", delay=1) for i in range(10, 620)]
+        return rows
+
+    def blacklist(self) -> list[dict[str, object]]:
+        return [
+            {"operator": op, "comment": c, "created_at": datetime(2026, 12, 9, 10, tzinfo=UTC)}
+            for op, c in sorted(self.listed.items())
+        ]
+
+    def blacklist_add(self, operator: str, comment: str) -> None:
+        self.listed[operator] = comment
+
+    def blacklist_remove(self, operator: str) -> bool:
+        return self.listed.pop(operator, None) is not None
 
     def poll_coverage(
         self, key: SourceKey, days: list[date], *, interval_seconds: float
@@ -206,3 +261,133 @@ def test_auswertung_only_day_is_today() -> None:
     store = EvalStore(days=[(date(2026, 12, 9), 9)])
     _eval_client(store, today=date(2026, 12, 9)).get("/auswertung")
     assert store.asked == [[date(2026, 12, 9)]]  # nothing complete yet: show today
+
+
+def _view(store: EvalStore, view: str, **params: object) -> str:
+    resp = _eval_client(store).get("/auswertung", params={"ansicht": view, "tag": ["2026-12-08"], **params})
+    assert resp.status_code == 200
+    return resp.text
+
+
+def test_tabs_keep_the_day_selection() -> None:
+    text = _view(EvalStore(), "betreiber")
+    for v in ("linien", "quellen", "fahrten", "null"):
+        assert f'href="/auswertung?ansicht={v}&amp;tag=2026-12-08"' in text
+
+
+def test_unknown_view_falls_back_to_operators() -> None:
+    store = EvalStore()
+    text = _view(store, "kaputt")
+    assert "Übersicht nach Betreiber" in text
+
+
+def test_lines_view_min_trips_and_operator_filter() -> None:
+    store = EvalStore()
+    text = _view(store, "linien", min="2")
+    assert ("line",) in store.grouped
+    assert "3 von 5 Linien" in text  # two lines have only 1 trip
+    text = _view(store, "linien", min="0", betreiber='Schlecht & "Co"')
+    assert "2 von 2 Linien" in text
+    assert "Gute Bus GmbH</td>" not in text
+    assert "0 von 5 Linien" in _view(store, "linien", min="kaputt")  # bad input: default 10
+
+
+def test_sources_view_only_vdv_and_escaped() -> None:
+    store = EvalStore()
+    text = _view(store, "quellen")
+    assert ("quelle",) in store.grouped
+    assert "RBL &lt;B&gt;" in text
+    assert "(ohne Quelle)" not in text  # journeys without VDV have no source and are left out
+
+
+def test_always_zero_view_ranks_with_min_basis() -> None:
+    text = _view(EvalStore(), "null", min="1")
+    assert text.index("RBL &lt;B&gt;") < text.index("ITCS-A")  # 1 of 1 before 0 of 9
+    assert "100,0 %" in text
+    assert "Keine Gruppe mit Basis ≥ 50" in _view(EvalStore(), "null", min="50")
+
+
+def test_trips_view_search_category_and_row_limit() -> None:
+    store = EvalStore()
+    text = _view(store, "fahrten", q="  x_1 ")
+    assert store.searched == ["  x_1 "]
+    assert "612 Treffer, die ersten 500 angezeigt" in text
+    text = _view(store, "fahrten", kat="without_vdv")
+    assert "0 Treffer" in text
+    text = _view(store, "fahrten", kat="vdv_without_prediction")
+    assert "1 Treffer" in text and "Schlecht &amp; &#34;Co&#34;" in text and "VDV ohne Prognose" in text
+    assert "612 Treffer" in _view(store, "fahrten", kat="kaputt")  # unknown category: all
+
+
+def _post(
+    client: TestClient, url: str, data: dict[str, str], origin: str | None = "http://testserver"
+) -> int:
+    headers = {"origin": origin} if origin else {}
+    return client.post(url, data=data, headers=headers, follow_redirects=False).status_code
+
+
+def test_blacklist_hides_operator_everywhere() -> None:
+    store = EvalStore()
+    client = _eval_client(store)
+    assert (
+        _post(client, "/auswertung/blacklist", {"operator": ' Schlecht & "Co" ', "comment": "außerhalb"})
+        == 303
+    )
+    assert store.listed == {'Schlecht & "Co"': "außerhalb"}
+    for view in ("betreiber", "linien", "quellen", "null"):
+        text = _view(store, view, min="0")
+        assert "Schlecht &amp;" not in text.split("Gesamt", 1)[1], view
+    text = _view(store, "betreiber")
+    assert "4 Fahrten von 1 Betreiber der" in text
+    assert ">12<" in text  # total without the hidden 4
+    assert "1 Treffer" not in _view(store, "fahrten", kat="vdv_without_prediction")
+    page = client.get("/auswertung/blacklist", params={"tag": ["2026-12-08"]}).text
+    assert "außerhalb" in page and ">4<" in page
+    assert _post(client, "/auswertung/blacklist/entfernen", {"operator": 'Schlecht & "Co"'}) == 303
+    assert store.listed == {}
+
+
+def test_blacklist_rejects_foreign_or_missing_origin() -> None:
+    store = EvalStore()
+    client = _eval_client(store)
+    assert _post(client, "/auswertung/blacklist", {"operator": "X"}, origin="https://evil.example") == 403
+    assert _post(client, "/auswertung/blacklist", {"operator": "X"}, origin=None) == 403
+    assert _post(client, "/auswertung/blacklist", {"operator": "X"}, origin="null") == 403
+    store.listed["X"] = ""
+    assert (
+        _post(client, "/auswertung/blacklist/entfernen", {"operator": "X"}, origin="https://evil.example")
+        == 403
+    )
+    assert store.listed == {"X": ""}
+    headers = {"referer": "http://testserver/auswertung/blacklist"}
+    assert (
+        client.post(
+            "/auswertung/blacklist", data={"operator": "Y"}, headers=headers, follow_redirects=False
+        ).status_code
+        == 303
+    )
+
+
+def test_blacklist_rejects_empty_or_too_long_operator() -> None:
+    store = EvalStore()
+    client = _eval_client(store)
+    assert _post(client, "/auswertung/blacklist", {"operator": "   "}) == 400
+    assert _post(client, "/auswertung/blacklist", {"operator": "x" * 301}) == 400
+    assert store.listed == {}
+
+
+def test_blacklist_requires_login() -> None:
+    settings = _settings(app_password_hash=hash_password("geheim", n=2**8))
+    store = EvalStore()
+    client = TestClient(create_app(settings, store), follow_redirects=False)  # type: ignore[arg-type]
+    assert client.get("/auswertung/blacklist").status_code == 303
+    assert _post(client, "/auswertung/blacklist", {"operator": "X"}) == 303  # to login, nothing stored
+    assert store.listed == {}
+
+
+def test_operator_rows_link_to_prefilled_blacklist() -> None:
+    store = EvalStore()
+    text = _view(store, "betreiber")
+    assert "/auswertung/blacklist?betreiber=Schlecht%20%26%20%22Co%22&amp;tag=2026-12-08" in text
+    page = _eval_client(store).get("/auswertung/blacklist", params={"betreiber": 'Schlecht & "Co"'}).text
+    assert 'value="Schlecht &amp; &#34;Co&#34;"' in page

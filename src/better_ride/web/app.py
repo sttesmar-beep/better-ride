@@ -9,6 +9,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response
@@ -19,7 +21,19 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from better_ride.config import Settings, load_settings
 from better_ride.db import Store
-from better_ride.kpi import Metric, RblCategory, summarize, summarize_by_operator
+from better_ride.kpi import (
+    Metric,
+    RblCategory,
+    TripDayProfile,
+    exclude_operators,
+    profile_from_row,
+    rank_always_zero,
+    row_category,
+    summarize,
+    summarize_by,
+    summarize_by_operator,
+    with_vdv_only,
+)
 from better_ride.labels import CATEGORY_LABELS, format_day, format_pct, label_for, operator_label
 from better_ride.logging_setup import get_logger, setup_logging
 from better_ride.model import SourceKey
@@ -47,6 +61,40 @@ def _parse_days(values: list[str]) -> list[date]:
         except ValueError:
             continue
     return days
+
+
+# Tabs of the Auswertung page: query value -> label.
+VIEWS: dict[str, str] = {
+    "betreiber": "Betreiber",
+    "linien": "Linien",
+    "quellen": "ITCS/RBL-Quellen",
+    "fahrten": "Einzelfahrten",
+    "null": "Immer 0 Min.",
+}
+MAX_TRIP_ROWS = 500  # Einzelfahrten: at most this many rows on the page
+MAX_OPERATOR_LENGTH = 300
+DEFAULT_MIN_TRIPS = 10  # Linien: hide lines with fewer journeys
+DEFAULT_MIN_BASIS = 10  # Immer 0 Min.: hide groups with a smaller basis
+
+
+def same_origin(request: Request) -> bool:
+    """POST only from our own pages: Origin (or Referer) must name this host.
+
+    The app may run without a password, so a foreign page must not be able to
+    change the blacklist through the user's browser.
+    """
+    host = request.headers.get("host")
+    source = request.headers.get("origin") or request.headers.get("referer")
+    if not host or not source or source == "null":
+        return False
+    return urlsplit(source).netloc == host
+
+
+def _min_value(value: str | None, default: int) -> int:
+    try:
+        return max(0, min(int(value or default), 1_000_000))
+    except ValueError:
+        return default
 
 
 def default_days(available: list[date], today: date) -> list[date]:
@@ -186,39 +234,181 @@ def create_app(
             request, "dashboard.html", {"panels": panels, "now": datetime.now(UTC)}
         )
 
-    @app.get("/auswertung", response_class=HTMLResponse)
-    def auswertung(
-        request: Request,
-        tag: list[str] = Query(default=[]),
-        _: None = Depends(require_login_page),
-        db: Store = Depends(get_store),
-    ) -> HTMLResponse:
-        """Stage 4.1: evaluation of the day memory per service day and operator."""
-        key = EV_REPORT_KEY
-        available = db.service_days(key)
+    def selected_days(db: Store, tag: list[str]) -> tuple[list[tuple[date, int]], list[date]]:
+        available = db.service_days(EV_REPORT_KEY)
         known = {d for d, _ in available}
         selected = sorted(d for d in set(_parse_days(tag)) if d in known)
         if not selected:
             selected = default_days(sorted(known), today())
+        return available, selected
+
+    def check_origin(request: Request) -> None:
+        if not same_origin(request):
+            log.warning("POST rejected: foreign or missing origin")
+            raise HTTPException(status_code=403, detail="Anfrage nicht von dieser Seite.")
+
+    @app.get("/auswertung", response_class=HTMLResponse)
+    def auswertung(
+        request: Request,
+        tag: list[str] = Query(default=[]),
+        ansicht: str = "betreiber",
+        betreiber: str = "",
+        min: str | None = None,  # noqa: A002 - query parameter name shown in the URL
+        q: str = "",
+        kat: str = "",
+        _: None = Depends(require_login_page),
+        db: Store = Depends(get_store),
+    ) -> HTMLResponse:
+        """Stage 4.1/4.2: evaluation of the day memory; tabs share the day selection."""
+        key = EV_REPORT_KEY
+        view = ansicht if ansicht in VIEWS else "betreiber"
+        available, selected = selected_days(db, tag)
         coverage = db.poll_coverage(
             key, [d for d, _ in available], interval_seconds=EV_REPORT_INTERVAL_SECONDS
         )
-        profiles = db.trip_day_profiles(key, selected) if selected else []
-        total = summarize(profiles)
-        context = {
+        hidden_ops = {row["operator"] for row in db.blacklist()}
+        base, hidden_trips = exclude_operators(
+            db.trip_day_profiles(key, selected) if selected else [], hidden_ops
+        )
+        day_qs = urlencode([("tag", d.isoformat()) for d in selected])
+        context: dict[str, Any] = {
             "key": key,
+            "view": view,
+            "views": VIEWS,
+            "day_qs": day_qs,
             "available": [{"day": d, "trips": n, "coverage": coverage.get(d)} for d, n in available],
             "selected": selected,
-            "total": total,
-            "operators": summarize_by_operator(profiles),
+            "total": summarize(base),
+            "hidden_ops": sorted(hidden_ops),
+            "hidden_trips": hidden_trips,
             "categories": list(CATEGORY_LABELS.items()),
+            "category_labels": CATEGORY_LABELS,
             "complete": RblCategory.BOTH_VALUES,
             "one_value": RblCategory.ONE_VALUE,
             "vdv_no_pred": RblCategory.VDV_WITHOUT_PREDICTION,
             "no_vdv": RblCategory.WITHOUT_VDV,
             "now": datetime.now(UTC),
         }
+        if view == "betreiber":
+            context["operators"] = summarize_by_operator(base)
+        elif view == "linien":
+            min_trips = _min_value(min, DEFAULT_MIN_TRIPS)
+            profiles = _visible(db, selected, ("line",), hidden_ops)
+            rows = summarize_by(profiles, lambda p: (p.operator, p.line))
+            if betreiber:
+                rows = [r for r in rows if (r[0][0] or "") == betreiber]
+            context |= {
+                "lines": [r for r in rows if r[1].trips >= min_trips],
+                "lines_total": len(rows),
+                "min_value": min_trips,
+                "operator_choice": betreiber,
+                "operator_options": sorted({p.operator for p in base if p.operator}),
+            }
+        elif view == "quellen":
+            profiles = with_vdv_only(_visible(db, selected, ("quelle",), hidden_ops))
+            context |= {
+                "sources": summarize_by(profiles, lambda p: p.quelle),
+                "source_operators": summarize_by(profiles, lambda p: (p.quelle, p.operator)),
+            }
+        elif view == "null":
+            min_basis = _min_value(min, DEFAULT_MIN_BASIS)
+            profiles = with_vdv_only(_visible(db, selected, ("quelle",), hidden_ops))
+            context |= {
+                "min_value": min_basis,
+                "zero_sources": rank_always_zero(
+                    summarize_by(profiles, lambda p: p.quelle), min_basis=min_basis
+                ),
+                "zero_operators": rank_always_zero(
+                    summarize_by(profiles, lambda p: p.operator), min_basis=min_basis
+                ),
+            }
+        else:  # fahrten
+            wanted = RblCategory(kat) if kat in {str(c) for c in RblCategory} else None
+            hits: list[dict[str, Any]] = []
+            for row in db.search_trip_days(key, selected, q[:200]) if selected else []:
+                if profile_from_row(row).operator in hidden_ops:
+                    continue
+                category = row_category(row)
+                if wanted is None or category == wanted:
+                    hits.append({**row, "category": category})
+            context |= {
+                "q": q[:200],
+                "kat": str(wanted) if wanted else "",
+                "hits": hits[:MAX_TRIP_ROWS],
+                "hit_count": len(hits),
+                "max_rows": MAX_TRIP_ROWS,
+            }
         return templates.TemplateResponse(request, "auswertung.html", context)
+
+    def _visible(db: Store, days: list[date], by: tuple[str, ...], hidden: set[str]) -> list[TripDayProfile]:
+        profiles = db.trip_day_profiles(EV_REPORT_KEY, days, by=by) if days else []
+        return exclude_operators(profiles, hidden)[0]
+
+    @app.get("/auswertung/blacklist", response_class=HTMLResponse)
+    def blacklist_page(
+        request: Request,
+        tag: list[str] = Query(default=[]),
+        betreiber: str = "",
+        _: None = Depends(require_login_page),
+        db: Store = Depends(get_store),
+    ) -> HTMLResponse:
+        return _blacklist_response(request, db, tag, prefill=betreiber, error=None)
+
+    def _blacklist_response(
+        request: Request, db: Store, tag: list[str], *, prefill: str, error: str | None, status: int = 200
+    ) -> HTMLResponse:
+        _, selected = selected_days(db, tag)
+        entries = db.blacklist()
+        listed = {e["operator"] for e in entries}
+        profiles = db.trip_day_profiles(EV_REPORT_KEY, selected) if selected else []
+        counts: dict[str, int] = {}
+        for p in profiles:
+            if p.operator:
+                counts[p.operator] = counts.get(p.operator, 0) + p.count
+        context = {
+            "entries": [{**e, "trips": counts.get(e["operator"], 0)} for e in entries],
+            "options": sorted((op, n) for op, n in counts.items() if op not in listed),
+            "selected": selected,
+            "day_qs": urlencode([("tag", d.isoformat()) for d in selected]),
+            "prefill": prefill,
+            "error": error,
+            "now": datetime.now(UTC),
+        }
+        return templates.TemplateResponse(request, "blacklist.html", context, status_code=status)
+
+    @app.post("/auswertung/blacklist")
+    def blacklist_add(
+        request: Request,
+        operator: str = Form(""),
+        comment: str = Form(""),
+        _: None = Depends(require_login_page),
+        __: None = Depends(check_origin),
+        db: Store = Depends(get_store),
+    ) -> Response:
+        operator, comment = operator.strip(), comment.strip()
+        if not operator or len(operator) > MAX_OPERATOR_LENGTH or len(comment) > 1000:
+            return _blacklist_response(
+                request,
+                db,
+                [],
+                prefill=operator[:MAX_OPERATOR_LENGTH],
+                error="Bitte einen Betreiber angeben (höchstens 300 Zeichen).",
+                status=400,
+            )
+        db.blacklist_add(operator, comment)
+        log.info("blacklist: operator added")
+        return RedirectResponse(url="/auswertung/blacklist", status_code=303)
+
+    @app.post("/auswertung/blacklist/entfernen")
+    def blacklist_remove(
+        operator: str = Form(...),
+        _: None = Depends(require_login_page),
+        __: None = Depends(check_origin),
+        db: Store = Depends(get_store),
+    ) -> Response:
+        db.blacklist_remove(operator)
+        log.info("blacklist: operator removed")
+        return RedirectResponse(url="/auswertung/blacklist", status_code=303)
 
     @app.get("/api/kpis")
     def api_kpis(

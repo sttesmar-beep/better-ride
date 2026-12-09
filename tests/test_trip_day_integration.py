@@ -35,7 +35,7 @@ def store() -> Iterator[Store]:
     s.init_schema()
     s.init_schema()  # idempotent
     with s._pool.connection() as conn:
-        conn.execute("TRUNCATE kpi_snapshot, fetch_run, trip_day")
+        conn.execute("TRUNCATE kpi_snapshot, fetch_run, trip_day, operator_blacklist")
         conn.commit()
     yield s
     s.close()
@@ -274,6 +274,8 @@ def test_profiles_match_row_by_row_summary(store: Store) -> None:
                 op_full=rng.choice(operators),
                 is_extra=rng.random() < 0.1,
                 has_vdv=rng.random() < 0.85,
+                line=rng.choice(["X1", " 7 ", "Ü;1", None]),
+                quelle=rng.choice(["46", "46;9", None]),
                 min_delay=lo,
                 max_delay=hi if hi is None or lo is None or hi >= lo else lo,
                 day=rng.choice([DAY, date(2026, 12, 8)]),
@@ -290,5 +292,59 @@ def test_profiles_match_row_by_row_summary(store: Store) -> None:
     assert summarize(grouped) == summarize(single)
     assert summarize_by_operator(grouped) == summarize_by_operator(single)
     assert summarize(grouped).trips == 400
+    for by, key_fn in (
+        (("line",), lambda p: (p.operator, p.line)),
+        (("quelle",), lambda p: (p.operator, p.quelle)),
+        (("line", "quelle"), lambda p: (p.operator, p.line, p.quelle)),
+    ):
+        from better_ride.kpi import summarize_by
+
+        assert summarize_by(store.trip_day_profiles(KEY, days, by=by), key_fn) == summarize_by(single, key_fn)
     assert summarize(store.trip_day_profiles(KEY, [DAY])).trips < 400
     assert store.trip_day_profiles(KEY, []) == []
+
+
+def test_profiles_reject_unknown_grouping(store: Store) -> None:
+    with pytest.raises(ValueError, match="grouping"):
+        store.trip_day_profiles(KEY, [DAY], by=("op_full; DROP TABLE trip_day",))
+
+
+# --- blacklist (simple, before stage 4.4) ---
+
+
+def test_blacklist_add_update_remove(store: Store) -> None:
+    assert store.blacklist() == []
+    store.blacklist_add("Rhein-Neckar-Verkehr GmbH", "außerhalb RMV")
+    store.blacklist_add('Zarth "GmbH"; %_', "")
+    store.blacklist_add("Rhein-Neckar-Verkehr GmbH", "außerhalb RMV-Gebiet")  # update comment
+    rows = store.blacklist()
+    assert [r["operator"] for r in rows] == ["Rhein-Neckar-Verkehr GmbH", 'Zarth "GmbH"; %_']
+    assert rows[0]["comment"] == "außerhalb RMV-Gebiet"
+    assert store.blacklist_remove('Zarth "GmbH"; %_') is True
+    assert store.blacklist_remove("gibt es nicht") is False
+    assert [r["operator"] for r in store.blacklist()] == ["Rhein-Neckar-Verkehr GmbH"]
+
+
+# --- single journeys (stage 4.2) ---
+
+
+def test_search_trip_days(store: Store) -> None:
+    store.upsert_trip_days(
+        KEY,
+        [
+            _rec("1#S", delay=1, line="X1", op_full="Bus GmbH"),
+            _rec("2#S", delay=1, line="100%_Bus", op_full="Tram AG"),
+            _rec("3#S", delay=1, line="7", op_full="Bus GmbH", last_stop_name="Hauptwache"),
+            _rec("4#S", delay=1, line="X1", op_full="Bus GmbH", day=date(2026, 12, 8)),
+        ],
+        observed_at=_at(15, 0),
+    )
+    keys = lambda rows: [r["journey_key"] for r in rows]  # noqa: E731
+    assert keys(store.search_trip_days(KEY, [DAY], "")) == ["3#S", "1#S", "2#S"]  # by operator, line
+    assert keys(store.search_trip_days(KEY, [DAY], "x1")) == ["1#S"]  # case-insensitive
+    assert keys(store.search_trip_days(KEY, [DAY], "100%_")) == ["2#S"]  # % and _ are literal
+    assert keys(store.search_trip_days(KEY, [DAY], "%")) == ["1#S", "2#S"]  # literal %, 3#S has none
+    assert keys(store.search_trip_days(KEY, [DAY], "hauptwache")) == ["3#S"]  # stop names
+    assert keys(store.search_trip_days(KEY, [DAY], "3#S")) == ["3#S"]  # FID
+    assert keys(store.search_trip_days(KEY, [DAY], "", limit=2)) == ["3#S", "1#S"]
+    assert store.search_trip_days(KEY, [], "x") == []

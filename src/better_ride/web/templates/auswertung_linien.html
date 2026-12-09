@@ -1,0 +1,35 @@
+{% from "_quality.html" import summary_cells %}
+<section class="panel">
+    <h2>Linien &middot; schlechteste vollständige Prognose zuerst</h2>
+    <form class="filters" method="get" action="/auswertung">
+        <input type="hidden" name="ansicht" value="linien">
+        {% for d in selected %}<input type="hidden" name="tag" value="{{ d.isoformat() }}">{% endfor %}
+        <label>Betreiber
+            <select name="betreiber">
+                <option value="">alle</option>
+                {% for op in operator_options %}<option value="{{ op }}"{% if op == operator_choice %} selected{% endif %}>{{ op }}</option>{% endfor %}
+            </select>
+        </label>
+        <label>Mindestens Fahrten <input type="number" name="min" min="0" value="{{ min_value }}" class="num"></label>
+        <button type="submit">Filtern</button>
+    </form>
+    <p class="hint">{{ lines | length }} von {{ lines_total }} Linien{% if lines_total > lines | length %} (Linien mit weniger als {{ min_value }} Fahrten ausgeblendet){% endif %}.</p>
+    <div class="scroll">
+    <table class="grid">
+        <thead><tr><th>Betreiber</th><th>Linie</th><th class="r">Fahrten</th><th class="r">Vollständig</th><th class="r">Unvollständig</th><th class="r">VDV ohne Prognose</th><th class="r">Ohne VDV</th><th class="r">Immer 0 Min.</th></tr></thead>
+        <tbody>
+        {% for (op, line), s in lines %}
+            <tr>
+                <td>{{ op | operator }}</td>
+                <td>{{ line or "–" }}</td>
+                {{ summary_cells(s, complete, one_value, vdv_no_pred) }}
+                <td class="r">{{ s.share(no_vdv) | pct }}</td>
+                <td class="r">{{ s.always_zero_share | pct }}</td>
+            </tr>
+        {% else %}
+            <tr><td colspan="8" class="empty">Keine Linie erfüllt den Filter.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</section>

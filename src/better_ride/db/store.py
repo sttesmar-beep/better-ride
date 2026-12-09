@@ -6,7 +6,7 @@ Every statement is parameterized. The schema is applied idempotently from
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from importlib import resources
 from typing import Any
@@ -59,8 +59,14 @@ def _migrations_sql() -> str:
     return resources.files("better_ride.db").joinpath("migrations.sql").read_text(encoding="utf-8")
 
 
+# Fixed groupings for trip_day_profiles: name -> SQL expression (never user input).
+_PROFILE_GROUPINGS = {
+    "line": "NULLIF(btrim(line), '')",
+    "quelle": "NULLIF(btrim(quelle), '')",
+}
+
 # Tables the application needs; created by ``init-db`` (schema.sql).
-EXPECTED_TABLES = ("fetch_run", "kpi_snapshot", "trip_day")
+EXPECTED_TABLES = ("fetch_run", "kpi_snapshot", "trip_day", "operator_blacklist")
 
 
 class Store:
@@ -408,28 +414,40 @@ class Store:
             ).fetchall()
         return [(row["service_day"], row["n"]) for row in result]
 
-    def trip_day_profiles(self, key: SourceKey, days: Sequence[date]) -> list[TripDayProfile]:
-        """Journey-days counted by raw attributes only; rules are applied in ``kpi``."""
+    def trip_day_profiles(
+        self, key: SourceKey, days: Sequence[date], *, by: Collection[str] = ()
+    ) -> list[TripDayProfile]:
+        """Journey-days counted by raw attributes only; rules are applied in ``kpi``.
+
+        Always grouped by operator; ``by`` adds ``line`` and/or ``quelle``.
+        Only these fixed names are accepted (no SQL from outside).
+        """
+        unknown = set(by) - _PROFILE_GROUPINGS.keys()
+        if unknown:
+            raise ValueError(f"unknown grouping: {sorted(unknown)}")
         if not days:
             return []
+        extra = [name for name in ("line", "quelle") if name in by]
+        columns = "".join(f", {_PROFILE_GROUPINGS[name]} AS {name}" for name in extra)
+        positions = ", ".join(str(i) for i in range(1, 8 + len(extra)))
+        sql = f"""
+            SELECT NULLIF(btrim(op_full), '') AS operator,
+                   is_extra,
+                   has_vdv,
+                   min_delay IS NOT NULL AS has_min,
+                   max_delay IS NOT NULL AS has_max,
+                   COALESCE(min_delay = 0 AND max_delay = 0, FALSE) AS zero_only,
+                   LEAST(sightings, %s) AS sightings{columns},
+                   count(*) AS n
+            FROM trip_day
+            WHERE context = %s AND system_id = %s AND source = %s
+              AND service_day = ANY(%s)
+            GROUP BY {positions}
+            ORDER BY {positions}
+        """
         with self._pool.connection() as conn:
             result = conn.execute(
-                """
-                SELECT NULLIF(btrim(op_full), '') AS operator,
-                       is_extra,
-                       has_vdv,
-                       min_delay IS NOT NULL AS has_min,
-                       max_delay IS NOT NULL AS has_max,
-                       COALESCE(min_delay = 0 AND max_delay = 0, FALSE) AS zero_only,
-                       LEAST(sightings, %s) AS sightings,
-                       count(*) AS n
-                FROM trip_day
-                WHERE context = %s AND system_id = %s AND source = %s
-                  AND service_day = ANY(%s)
-                GROUP BY 1, 2, 3, 4, 5, 6, 7
-                ORDER BY 1, 2, 3, 4, 5, 6, 7
-                """,
-                (ALWAYS_ZERO_MIN_SIGHTINGS, key.context, key.system_id, key.source, list(days)),
+                sql, (ALWAYS_ZERO_MIN_SIGHTINGS, key.context, key.system_id, key.source, list(days))
             ).fetchall()
         return [
             TripDayProfile(
@@ -441,6 +459,61 @@ class Store:
                 zero_only=r["zero_only"],
                 sightings=r["sightings"],
                 count=r["n"],
+                line=r.get("line"),
+                quelle=r.get("quelle"),
             )
             for r in result
         ]
+
+    def search_trip_days(
+        self, key: SourceKey, days: Sequence[date], text: str, *, limit: int = 50_000
+    ) -> list[dict[str, Any]]:
+        """Journey-days whose line, operator, FID, source or stop names contain ``text``.
+
+        Case-insensitive; ``%`` and ``_`` are literal. Sorted by day, operator,
+        line, departure, journey key.
+        """
+        if not days:
+            return []
+        pattern = "%" + text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        with self._pool.connection() as conn:
+            result = conn.execute(
+                """
+                SELECT * FROM trip_day
+                WHERE context = %s AND system_id = %s AND source = %s
+                  AND service_day = ANY(%s)
+                  AND concat_ws(' ', line, op_full, fid, quelle, first_stop_name, last_stop_name)
+                      ILIKE %s
+                ORDER BY service_day, btrim(op_full) NULLS LAST, btrim(line) NULLS LAST,
+                         first_departure, journey_key
+                LIMIT %s
+                """,
+                (key.context, key.system_id, key.source, list(days), pattern, limit),
+            ).fetchall()
+        return [dict(row) for row in result]
+
+    # --- simple operator blacklist ---
+
+    def blacklist(self) -> list[dict[str, Any]]:
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT operator, comment, created_at FROM operator_blacklist ORDER BY operator"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def blacklist_add(self, operator: str, comment: str) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO operator_blacklist (operator, comment) VALUES (%s, %s)
+                ON CONFLICT (operator) DO UPDATE SET comment = EXCLUDED.comment
+                """,
+                (operator.strip(), comment.strip()),
+            )
+            conn.commit()
+
+    def blacklist_remove(self, operator: str) -> bool:
+        with self._pool.connection() as conn:
+            cursor = conn.execute("DELETE FROM operator_blacklist WHERE operator = %s", (operator,))
+            conn.commit()
+            return cursor.rowcount > 0

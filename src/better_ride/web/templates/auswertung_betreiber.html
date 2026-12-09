@@ -1,0 +1,42 @@
+{% from "_quality.html" import good, badness %}
+<section class="panel">
+    <h2>Übersicht nach Betreiber &middot; schlechteste vollständige Prognose zuerst</h2>
+    <div class="scroll">
+    <table class="grid">
+        <thead>
+            <tr>
+                <th>Betreiber</th>
+                <th class="r">Fahrten</th>
+                <th class="r">Vollständig</th>
+                <th class="r">Unvollständig</th>
+                <th class="r">VDV ohne Prognose</th>
+                <th class="r">Ohne VDV</th>
+                <th class="r">Keine Echtzeit</th>
+                <th class="r">Immer 0 Min.</th>
+                <th class="r">Zusatz&shy;fahrten</th>
+                <th class="r">Zusatz ohne Prognose</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for op, s in operators %}
+            <tr>
+                <td>{{ op | operator }}</td>
+                <td class="r">{{ s.trips }}</td>
+                <td class="r q-{{ good(s.share(complete)) }}">{{ s.share(complete) | pct }}</td>
+                <td class="r">{{ s.share(one_value) | pct }}</td>
+                <td class="r q-{{ badness(s.share(vdv_no_pred)) }}">{{ s.share(vdv_no_pred) | pct }}</td>
+                <td class="r q-{{ badness(s.share(no_vdv)) }}">{{ s.share(no_vdv) | pct }}</td>
+                <td class="r q-{{ badness(s.no_realtime_share) }}">{{ s.no_realtime_share | pct }}</td>
+                <td class="r">{{ s.always_zero_share | pct }}</td>
+                <td class="r">{{ s.extra }}</td>
+                <td class="r">{{ s.extra_without_prediction }}</td>
+                <td>{% if op %}<a class="act" href="/auswertung/blacklist?betreiber={{ op | urlencode }}&amp;{{ day_qs }}" title="Betreiber auf die Blacklist setzen">ausblenden</a>{% endif %}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    <p class="hint">n. b. = nicht bewertbar: Der Betreiber hat für keine Fahrt VDV-Ist-Daten geliefert, ein Prognoseanteil hätte keine Grundlage.
+    Immer 0 Min. = Prognose formal vorhanden, aber bei mindestens 2 Abrufen genau 0 (vermutlich nur Fahrplan).</p>
+</section>

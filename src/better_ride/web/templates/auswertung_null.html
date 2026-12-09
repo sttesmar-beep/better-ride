@@ -1,0 +1,27 @@
+<section class="panel">
+    <h2>Immer 0 Min. &middot; verdächtigste zuerst</h2>
+    <form class="filters" method="get" action="/auswertung">
+        <input type="hidden" name="ansicht" value="null">
+        {% for d in selected %}<input type="hidden" name="tag" value="{{ d.isoformat() }}">{% endfor %}
+        <label>Basis mindestens (Fahrten) <input type="number" name="min" min="1" value="{{ min_value }}" class="num"></label>
+        <button type="submit">Filtern</button>
+    </form>
+    <p class="hint">Basis = Fahrten mit vollständiger Prognose, die mindestens zweimal abgerufen wurden. Immer 0 Min. = davon kleinste und größte Abweichung genau 0: Prognose formal vorhanden, aber vermutlich nur Fahrplan.</p>
+    <div class="cols">
+    {% for title, rows, empty_label in [("Nach Quelle", zero_sources, "(ohne Quelle)"), ("Nach Betreiber", zero_operators, none)] %}
+    <div>
+    <h3>{{ title }}</h3>
+    <table class="grid">
+        <thead><tr><th>{{ "Quelle" if empty_label else "Betreiber" }}</th><th class="r">Basis</th><th class="r">Immer 0</th><th class="r">Anteil</th></tr></thead>
+        <tbody>
+        {% for name, s in rows %}
+            <tr><td>{% if empty_label %}{{ name or empty_label }}{% else %}{{ name | operator }}{% endif %}</td><td class="r">{{ s.always_zero_basis }}</td><td class="r">{{ s.always_zero }}</td><td class="r">{{ s.always_zero_share_of_basis | pct }}</td></tr>
+        {% else %}
+            <tr><td colspan="4" class="empty">Keine Gruppe mit Basis ≥ {{ min_value }}.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% endfor %}
+    </div>
+</section>

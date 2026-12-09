@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Blacklist &middot; better-ride{% endblock %}
+{% block content %}
+<h1>Betreiber-Blacklist</h1>
+<p class="sub">Betreiber auf dieser Liste werden in allen Auswertungen ausgeblendet und nicht mitgezählt (z. B. Betreiber außerhalb des RMV). Die Daten selbst bleiben unverändert gespeichert.
+<a href="/auswertung?{{ day_qs }}">Zurück zur Auswertung</a></p>
+
+<section class="panel">
+    <h2>Betreiber ausblenden</h2>
+    {% if error %}<p class="error">{{ error }}</p>{% endif %}
+    <form class="filters" method="post" action="/auswertung/blacklist">
+        <label>Betreiber <input name="operator" list="ops" value="{{ prefill }}" required maxlength="300" class="wide-input"></label>
+        <datalist id="ops">{% for op, n in options %}<option value="{{ op }}">{{ n }} Fahrten</option>{% endfor %}</datalist>
+        <label>Kommentar <input name="comment" maxlength="1000" placeholder="z. B. außerhalb RMV" class="wide-input"></label>
+        <button type="submit">Ausblenden</button>
+    </form>
+    <p class="hint">Vorschläge aus {% for d in selected %}{{ d | day }}{% if not loop.last %}, {% endif %}{% else %}–{% endfor %}. Der Name muss genau dem Betreibernamen im ev_report entsprechen.</p>
+</section>
+
+<section class="panel">
+    <h2>Ausgeblendet ({{ entries | length }})</h2>
+    <table class="grid">
+        <thead><tr><th>Betreiber</th><th>Kommentar</th><th class="r">Fahrten an den gewählten Tagen</th><th>seit</th><th></th></tr></thead>
+        <tbody>
+        {% for e in entries %}
+            <tr>
+                <td>{{ e.operator }}</td>
+                <td>{{ e.comment }}</td>
+                <td class="r">{{ e.trips }}</td>
+                <td class="nw">{{ e.created_at.strftime('%d.%m.%Y') }}</td>
+                <td><form method="post" action="/auswertung/blacklist/entfernen"><input type="hidden" name="operator" value="{{ e.operator }}"><button type="submit" class="link">wieder einblenden</button></form></td>
+            </tr>
+        {% else %}
+            <tr><td colspan="5" class="empty">Noch kein Betreiber ausgeblendet.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% endblock %}

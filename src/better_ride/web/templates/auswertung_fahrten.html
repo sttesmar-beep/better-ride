@@ -1,0 +1,39 @@
+<section class="panel">
+    <h2>Einzelfahrten</h2>
+    <form class="filters" method="get" action="/auswertung">
+        <input type="hidden" name="ansicht" value="fahrten">
+        {% for d in selected %}<input type="hidden" name="tag" value="{{ d.isoformat() }}">{% endfor %}
+        <label>Suche <input type="search" name="q" value="{{ q }}" placeholder="Linie, Betreiber, FID, Quelle, Halt" class="wide-input"></label>
+        <label>Kategorie
+            <select name="kat">
+                <option value="">alle</option>
+                {% for cat, label in categories %}<option value="{{ cat }}"{% if cat == kat %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+        </label>
+        <button type="submit">Suchen</button>
+    </form>
+    <p class="hint">{{ hit_count }} Treffer{% if hit_count > max_rows %}, die ersten {{ max_rows }} angezeigt – Suche eingrenzen{% endif %}.</p>
+    <div class="scroll">
+    <table class="grid">
+        <thead><tr><th>Tag</th><th>Betreiber</th><th>Linie</th><th>FID</th><th>Quelle</th><th>Von</th><th>Nach</th><th>Kategorie</th><th class="r">Min</th><th class="r">Max</th><th class="r">Abrufe</th><th>Zusatz</th></tr></thead>
+        <tbody>
+        {% for t in hits %}
+            <tr>
+                <td class="nw">{{ t.service_day | day }}</td>
+                <td>{{ ((t.op_full or "").strip() or none) | operator }}</td>
+                <td>{{ t.line or "–" }}</td>
+                <td class="mono">{{ t.fid or t.journey_key }}</td>
+                <td>{{ t.quelle or "–" }}</td>
+                <td>{{ t.first_departure or "" }} {{ t.first_stop_name or "" }}</td>
+                <td>{{ t.last_arrival or "" }} {{ t.last_stop_name or "" }}</td>
+                <td class="nw"><span class="dot c-{{ t.category }}"></span>{{ category_labels[t.category] }}</td>
+                <td class="r">{{ "–" if t.min_delay is none else t.min_delay }}</td>
+                <td class="r">{{ "–" if t.max_delay is none else t.max_delay }}</td>
+                <td class="r">{{ t.sightings }}</td>
+                <td>{{ "ja" if t.is_extra else "" }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</section>
