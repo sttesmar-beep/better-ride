@@ -57,6 +57,7 @@ class Settings:
     hapi_access_id: str | None
     hapi_stop_ext_ids: tuple[str, ...]
     ev_report_url: str | None
+    trip_day_retention_days: int
     app_password_hash: str | None
     session_secret: str
     login_max_attempts: int
@@ -94,6 +95,7 @@ def load_settings() -> Settings:
             if part.strip()
         ),
         ev_report_url=_read(file_values, "EV_REPORT_URL") or None,
+        trip_day_retention_days=int(_read(file_values, "TRIP_DAY_RETENTION_DAYS", "91") or "91"),
         app_password_hash=_read(file_values, "APP_PASSWORD_HASH"),
         session_secret=_read(file_values, "SESSION_SECRET", "dev-insecure-change-me") or "",
         login_max_attempts=int(_read(file_values, "LOGIN_MAX_ATTEMPTS", "5") or "5"),

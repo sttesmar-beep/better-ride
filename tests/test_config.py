@@ -82,3 +82,11 @@ def test_ev_report_unconfigured_by_default(monkeypatch) -> None:
 def test_empty_ev_report_url_counts_as_unconfigured(monkeypatch) -> None:
     monkeypatch.setenv("EV_REPORT_URL", "")
     assert not load_settings().ev_report_configured
+
+
+def test_trip_day_retention_default_and_override(monkeypatch) -> None:
+    monkeypatch.delenv(ENV_FILE_VAR, raising=False)
+    monkeypatch.delenv("TRIP_DAY_RETENTION_DAYS", raising=False)
+    assert load_settings().trip_day_retention_days == 91
+    monkeypatch.setenv("TRIP_DAY_RETENTION_DAYS", "30")
+    assert load_settings().trip_day_retention_days == 30

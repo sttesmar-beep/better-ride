@@ -1,0 +1,245 @@
+"""Day memory per journey (``trip_day``) against a real Postgres.
+
+Skipped unless ``BETTER_RIDE_TEST_DATABASE_URL`` points at a *throwaway*
+database: the tests truncate the tables. Never point this at a live database.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, date, datetime
+
+import pytest
+
+from better_ride.collector import poll_once
+from better_ride.db import Store
+from better_ride.model import FetchResult, SourceKey, Trip, TripDayRecord
+from better_ride.sources.base import Source
+
+DB_URL = os.environ.get("BETTER_RIDE_TEST_DATABASE_URL")
+
+pytestmark = pytest.mark.skipif(not DB_URL, reason="BETTER_RIDE_TEST_DATABASE_URL nicht gesetzt")
+
+KEY = SourceKey("hrt1", "hrt2", "ev_report")
+OTHER = SourceKey("hrt2", "hrt2", "ev_report")
+DAY = date(2026, 12, 9)
+
+
+@pytest.fixture
+def store() -> Iterator[Store]:
+    assert DB_URL is not None
+    s = Store(DB_URL)
+    s.open()
+    s.init_schema()
+    s.init_schema()  # idempotent
+    with s._pool.connection() as conn:
+        conn.execute("TRUNCATE kpi_snapshot, fetch_run, trip_day")
+        conn.commit()
+    yield s
+    s.close()
+
+
+def _at(hour: int, minute: int) -> datetime:
+    return datetime(2026, 12, 9, hour, minute, tzinfo=UTC)
+
+
+def _rec(key: str = "1001#SRC1", *, delay: int | None, day: date = DAY, **over: object) -> TripDayRecord:
+    base = TripDayRecord(
+        service_day=day,
+        journey_key=key,
+        fid=key if not key.startswith("~") else None,
+        line="Bus 101",
+        product="Bus",
+        quelle="SRC1",
+        info_ev="freiwillige Lieferung",
+        op_short="TST",
+        op_full="Testbetrieb GmbH; Musterstadt",
+        first_stop_no="100",
+        first_stop_name='Start-Halt; "A"',
+        first_departure="15:00",
+        last_stop_no="200",
+        last_stop_name="Ziel-Halt 'Ö' %_",
+        last_arrival="16:00",
+        is_extra=False,
+        has_vdv=True,
+        min_delay=delay,
+        max_delay=delay,
+    )
+    return replace(base, **over)  # type: ignore[arg-type]
+
+
+def test_sightings_and_min_max_accumulate(store: Store) -> None:
+    store.upsert_trip_days(KEY, [_rec(delay=None)], observed_at=_at(15, 0))
+    store.upsert_trip_days(KEY, [_rec(delay=4)], observed_at=_at(15, 5))
+    store.upsert_trip_days(KEY, [_rec(delay=-1)], observed_at=_at(15, 10))
+    store.upsert_trip_days(KEY, [_rec(delay=None)], observed_at=_at(15, 15))
+    row = store.get_trip_day(KEY, DAY, "1001#SRC1")
+    assert row is not None
+    assert row["sightings"] == 4
+    assert row["sightings_with_delay"] == 2
+    assert (row["min_delay"], row["max_delay"]) == (-1, 4)
+    assert (row["first_seen"], row["last_seen"]) == (_at(15, 0), _at(15, 15))
+    assert row["has_vdv"] is True
+    assert row["last_stop_name"] == "Ziel-Halt 'Ö' %_"
+
+
+def test_same_poll_written_twice_counts_once(store: Store) -> None:
+    store.upsert_trip_days(KEY, [_rec(delay=2)], observed_at=_at(15, 0))
+    store.upsert_trip_days(KEY, [_rec(delay=2)], observed_at=_at(15, 0))
+    row = store.get_trip_day(KEY, DAY, "1001#SRC1")
+    assert row is not None
+    assert row["sightings"] == 1
+
+
+def test_late_older_poll_does_not_move_last_seen(store: Store) -> None:
+    store.upsert_trip_days(KEY, [_rec(delay=2)], observed_at=_at(15, 10))
+    store.upsert_trip_days(KEY, [_rec(delay=7)], observed_at=_at(15, 5))
+    row = store.get_trip_day(KEY, DAY, "1001#SRC1")
+    assert row is not None
+    assert row["sightings"] == 1
+    assert row["last_seen"] == _at(15, 10)
+
+
+def test_vdv_once_seen_stays(store: Store) -> None:
+    store.upsert_trip_days(KEY, [_rec(delay=None, has_vdv=True)], observed_at=_at(15, 0))
+    store.upsert_trip_days(KEY, [_rec(delay=None, has_vdv=False)], observed_at=_at(15, 5))
+    row = store.get_trip_day(KEY, DAY, "1001#SRC1")
+    assert row is not None
+    assert row["has_vdv"] is True
+
+
+def test_latest_master_data_wins(store: Store) -> None:
+    store.upsert_trip_days(KEY, [_rec(delay=0, info_ev="freiwillige Lieferung")], observed_at=_at(15, 0))
+    store.upsert_trip_days(KEY, [_rec(delay=0, info_ev="verpflichtende Lieferung")], observed_at=_at(15, 5))
+    row = store.get_trip_day(KEY, DAY, "1001#SRC1")
+    assert row is not None
+    assert row["info_ev"] == "verpflichtende Lieferung"
+
+
+def test_keys_and_days_are_kept_apart(store: Store) -> None:
+    store.upsert_trip_days(KEY, [_rec(delay=1)], observed_at=_at(15, 0))
+    store.upsert_trip_days(OTHER, [_rec(delay=9)], observed_at=_at(15, 0))
+    store.upsert_trip_days(KEY, [_rec(delay=5, day=date(2026, 12, 10))], observed_at=_at(15, 0))
+    assert store.get_trip_day(KEY, DAY, "1001#SRC1")["max_delay"] == 1  # type: ignore[index]
+    assert store.get_trip_day(OTHER, DAY, "1001#SRC1")["max_delay"] == 9  # type: ignore[index]
+    assert store.get_trip_day(KEY, date(2026, 12, 10), "1001#SRC1")["max_delay"] == 5  # type: ignore[index]
+
+
+def test_predicted_journeys(store: Store) -> None:
+    store.upsert_trip_days(
+        KEY,
+        [_rec("A#S", delay=3), _rec("B#S", delay=None), _rec("~Bus|1|x|2", delay=None, has_vdv=False)],
+        observed_at=_at(15, 0),
+    )
+    found = store.predicted_journeys(KEY, [(DAY, "A#S"), (DAY, "B#S"), (date(2026, 12, 10), "A#S")])
+    assert found == {(DAY, "A#S")}
+    assert store.predicted_journeys(KEY, []) == set()
+
+
+def test_prune_keeps_recent_days(store: Store) -> None:
+    for day in (date(2026, 9, 9), date(2026, 9, 10), DAY):
+        store.upsert_trip_days(KEY, [_rec(delay=1, day=day)], observed_at=_at(15, 0))
+    assert store.prune_trip_days(older_than=date(2026, 9, 10)) == 1
+    assert store.get_trip_day(KEY, date(2026, 9, 9), "1001#SRC1") is None
+    assert store.get_trip_day(KEY, date(2026, 9, 10), "1001#SRC1") is not None
+
+
+# --- collector: "Bisher nie mit Prognose" from the day memory ---
+
+
+class _ScriptedSource(Source):
+    """Returns the next prepared result on each fetch."""
+
+    name = "scripted"
+
+    def __init__(self, results: list[FetchResult]) -> None:
+        super().__init__(KEY)
+        self._results = list(results)
+
+    def fetch(self) -> FetchResult:
+        return self._results.pop(0)
+
+
+def _poll(journey: str, delay: int | None, at: datetime) -> FetchResult:
+    trip = Trip(
+        journey_ref=journey,
+        has_vdv=True,
+        has_prediction=delay is not None,
+        delay_minutes=delay,
+        ever_predicted=delay is not None,
+        service_day=DAY,
+    )
+    return FetchResult(key=KEY, trips=[trip], day_records=[_rec(journey, delay=delay)], observed_at=at)
+
+
+def test_never_predicted_uses_day_memory(store: Store) -> None:
+    source = _ScriptedSource(
+        [
+            _poll("A#S", 3, _at(15, 0)),  # had a prediction ...
+            _poll("A#S", None, _at(15, 20)),  # ... lost it: without prediction, not "never"
+            _poll("B#S", None, _at(15, 40)),  # never had one
+        ]
+    )
+    assert poll_once(source, store, today=DAY)
+    assert poll_once(source, store, today=DAY)
+    first = store.latest_kpis(KEY)
+    assert (first["without_prediction"], first["never_predicted"]) == (1, 0)
+    assert poll_once(source, store, today=DAY)
+    second = store.latest_kpis(KEY)
+    assert (second["without_prediction"], second["never_predicted"]) == (1, 1)
+
+
+def test_collector_prunes_by_retention(store: Store) -> None:
+    store.upsert_trip_days(KEY, [_rec("OLD#S", delay=1, day=date(2026, 9, 1))], observed_at=_at(15, 0))
+    source = _ScriptedSource([_poll("A#S", 1, _at(15, 5))])
+    assert poll_once(source, store, today=DAY, retention_days=91)
+    assert store.get_trip_day(KEY, date(2026, 9, 1), "OLD#S") is None
+    assert store.get_trip_day(KEY, DAY, "A#S") is not None
+
+
+def test_trip_days_for_days(store: Store) -> None:
+    store.upsert_trip_days(KEY, [_rec("B#S", delay=1), _rec("A#S", delay=2)], observed_at=_at(15, 0))
+    store.upsert_trip_days(KEY, [_rec("C#S", delay=1, day=date(2026, 12, 10))], observed_at=_at(15, 0))
+    store.upsert_trip_days(OTHER, [_rec("Z#S", delay=1)], observed_at=_at(15, 0))
+    rows = store.trip_days(KEY, [DAY])
+    assert [r["journey_key"] for r in rows] == ["A#S", "B#S"]  # sorted, only this key and day
+
+
+def test_poll_coverage_counts_ok_runs_per_local_day(store: Store) -> None:
+    # 23:30 UTC on Dec 8 is already Dec 9 in Berlin (UTC+1)
+    store.record_fetch(KEY, observed_at=datetime(2026, 12, 8, 23, 30, tzinfo=UTC), ok=True)
+    store.record_fetch(KEY, observed_at=_at(12, 0), ok=True)
+    store.record_fetch(KEY, observed_at=_at(12, 5), ok=False)
+    store.record_fetch(OTHER, observed_at=_at(12, 0), ok=True)
+    coverage = store.poll_coverage(KEY, [DAY, date(2026, 12, 10)], interval_seconds=43200)
+    assert coverage == {DAY: 1.0}  # 2 ok of 2 expected; no runs on Dec 10 -> absent
+
+
+def test_compare_week_command(store: Store, tmp_path, monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
+    from better_ride.cli import main
+    from better_ride.config import ENV_FILE_VAR
+
+    store.upsert_trip_days(KEY, [_rec("A#1", delay=2)], observed_at=_at(15, 0))
+    store.record_fetch(KEY, observed_at=_at(15, 0), ok=True)
+    weekly = tmp_path / "woche.csv"
+    weekly.write_text(
+        "opdate;fstopno;lstopno;info_EV;op_full;quelle;name;ohnevdv_meldung;Min_Delay;Max_Delay;fid;"
+        "Anzahl_Vorkommen;fdep;larr\n"
+        "09.12.26;100;200;x;Test;1;Bus 1;0;2;2;A#1;4;15:00;16:00\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv(ENV_FILE_VAR, raising=False)
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    assert main(["compare-week", str(weekly)]) == 0
+    out = capsys.readouterr().out
+    assert "## 2026-12-09" in out
+    assert "Gemeinsame FIDs: 1; gleiche Kategorie: 1 (100.0 %)" in out
+
+
+def test_compare_week_missing_file(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from better_ride.cli import main
+
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    assert main(["compare-week", str(tmp_path / "gibt-es-nicht.csv")]) == 1

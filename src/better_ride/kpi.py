@@ -126,3 +126,49 @@ def top_delayed(trips: Iterable[Trip], limit: int = 20) -> list[Trip]:
         with_delay,
         key=lambda t: (-(t.delay_minutes or 0), t.line or "", t.source_id or ""),
     )[:limit]
+
+
+class RblCategory(StrEnum):
+    """Per-journey-and-day category of the weekly RBL evaluation (decision 2026-12-09).
+
+    Checked in this order, exactly one applies. Same rule as rbl-auswertung,
+    so the day memory can be compared against a weekly file.
+    """
+
+    WITHOUT_VDV = "without_vdv"  # 1_Ohne_Ist_Daten
+    NOT_RATEABLE = "not_rateable"  # 5_Nicht_bewertbar
+    VDV_WITHOUT_PREDICTION = "vdv_without_prediction"  # 2_VDV_ohne_Prognose
+    BOTH_VALUES = "both_values"  # 4_Min_und_Max_Verspaetung_vorhanden
+    ONE_VALUE = "one_value"  # 3_Nur_ein_Verspaetungswert
+
+
+def rbl_category(
+    has_vdv: bool | None,
+    min_delay: float | None,
+    max_delay: float | None,
+    *,
+    unreadable_delay: bool = False,
+) -> RblCategory:
+    """Category of one journey on one day.
+
+    ``has_vdv=None`` or ``unreadable_delay`` (text, decimal comma, inf in the
+    source file) make the journey not rateable.
+    """
+    if has_vdv is False:
+        return RblCategory.WITHOUT_VDV
+    if has_vdv is None or unreadable_delay:
+        return RblCategory.NOT_RATEABLE
+    if min_delay is None and max_delay is None:
+        return RblCategory.VDV_WITHOUT_PREDICTION
+    if min_delay is not None and max_delay is not None:
+        return RblCategory.BOTH_VALUES
+    return RblCategory.ONE_VALUE
+
+
+# "Immer 0 Min." needs at least this many sightings (rbl-auswertung rule).
+ALWAYS_ZERO_MIN_SIGHTINGS = 2
+
+
+def is_always_zero(min_delay: float | None, max_delay: float | None, sightings: int | None) -> bool:
+    """Prediction formally present but exactly 0 at every sighting (likely just the timetable)."""
+    return min_delay == 0 and max_delay == 0 and (sightings or 0) >= ALWAYS_ZERO_MIN_SIGHTINGS

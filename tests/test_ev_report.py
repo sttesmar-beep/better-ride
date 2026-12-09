@@ -24,6 +24,7 @@ from __future__ import annotations
 import csv
 import io
 import logging
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -46,14 +47,15 @@ def text() -> str:
 
 
 def test_kpis_from_synthetic_report(text: str) -> None:
-    trips, row_count = parse_report(text)
+    parsed = parse_report(text)
+    trips, row_count = parsed.trips, parsed.row_count
     assert row_count == 12
     kpis = compute_kpis(trips)
     assert kpis == {
         Metric.VISIBLE_TRIPS: 11,  # R9/R10 are one journey
         Metric.WITH_OPERATOR_DATA: 9,
         Metric.WITHOUT_PREDICTION: 2,  # R4, R8 (FID, no delay); R5/R6 are without VDV
-        Metric.NEVER_PREDICTED: 0,
+        Metric.NEVER_PREDICTED: 2,  # R4, R8: in this single snapshot never with delay
         Metric.WITHOUT_VDV: 2,  # R5, R6
         Metric.DELAY_GE_HIGH: 3,  # R2, R3, R11
         Metric.DELAY_GE_SEVERE: 2,  # R3, R11
@@ -64,7 +66,7 @@ def test_kpis_from_synthetic_report(text: str) -> None:
 
 
 def test_row_mapping(text: str) -> None:
-    trips, _ = parse_report(text)
+    trips = parse_report(text).trips
     first = trips[0]
     assert first.journey_ref == "1001#SRC1"
     assert first.source_id == "SRC1"  # FID suffix = data supplier
@@ -76,7 +78,7 @@ def test_row_mapping(text: str) -> None:
 
 
 def test_no_fid_means_no_identity_and_no_vdv(text: str) -> None:
-    trips, _ = parse_report(text)
+    trips = parse_report(text).trips
     r5 = trips[4]
     assert r5.journey_ref is None
     assert r5.source_id is None
@@ -86,13 +88,13 @@ def test_no_fid_means_no_identity_and_no_vdv(text: str) -> None:
 
 
 def test_same_fid_is_one_journey_with_highest_delay(text: str) -> None:
-    trips, _ = parse_report(text)
+    trips = parse_report(text).trips
     (g,) = [t for t in trips if t.journey_ref == "1009#SRC1"]
     assert g.delay_minutes == 9
 
 
 def test_nasty_names_survive(text: str) -> None:
-    trips, _ = parse_report(text)
+    trips = parse_report(text).trips
     lines = [t.line for t in trips]
     assert 'Bus "Ü;1"' in lines
     assert "Tram 9" in lines  # trailing blanks stripped
@@ -112,14 +114,15 @@ def test_empty_or_garbage_is_an_error(body: str) -> None:
 
 def test_header_only_is_zero_trips(text: str) -> None:
     header = text.splitlines()[0] + "\n"
-    trips, row_count = parse_report(header)
+    parsed = parse_report(header)
+    trips, row_count = parsed.trips, parsed.row_count
     assert trips == []
     assert row_count == 0
 
 
 def test_unparseable_delay_counts_as_no_prediction(text: str) -> None:
     broken = text.replace('"12";"verpflichtende Lieferung"', '"zwölf";"verpflichtende Lieferung"', 1)
-    trips, _ = parse_report(broken)
+    trips = parse_report(broken).trips
     assert trips[1].delay_minutes is None
     assert trips[1].has_prediction is False
 
@@ -189,3 +192,73 @@ def test_network_error_hides_url(mock_http, caplog: pytest.LogCaptureFixture) ->
 def test_missing_url_is_an_error() -> None:
     with pytest.raises(SourceError, match="EV_REPORT_URL"):
         EvReportSource(KEY, url=None).fetch()
+
+
+# --- day memory records (decision 2026-12-09) ---
+
+
+def test_day_records_one_per_journey(text: str) -> None:
+    records = parse_report(text).day_records
+    assert len(records) == 11  # R9/R10 share one FID
+    assert {r.service_day for r in records} == {date(2026, 12, 9)}  # opdate, not fdepdate
+    keys = [r.journey_key for r in records]
+    assert len(set(keys)) == len(keys)
+
+
+def test_day_record_fields(text: str) -> None:
+    (r1,) = [r for r in parse_report(text).day_records if r.fid == "1001#SRC1"]
+    assert r1.journey_key == "1001#SRC1"
+    assert r1.line == "Bus 101"
+    assert r1.product == "Bus"
+    assert r1.quelle == "SRC1"
+    assert r1.info_ev == "freiwillige Lieferung"
+    assert r1.op_short == "TST"
+    assert r1.op_full == "Testbetrieb GmbH; Musterstadt"
+    assert (r1.first_stop_no, r1.first_departure, r1.last_stop_no, r1.last_arrival) == (
+        "100",
+        "15:00",
+        "200",
+        "16:00",
+    )
+    assert r1.first_stop_name == 'Start-Halt; "A"'
+    assert r1.last_stop_name == "Ziel-Halt 'Ö'"
+    assert (r1.min_delay, r1.max_delay, r1.has_vdv, r1.is_extra) == (0, 0, True, False)
+
+
+def test_day_record_merges_same_fid_min_max(text: str) -> None:
+    (g,) = [r for r in parse_report(text).day_records if r.fid == "1009#SRC1"]
+    assert (g.min_delay, g.max_delay) == (5, 9)
+
+
+def test_day_record_without_fid_gets_own_key(text: str) -> None:
+    no_fid = [r for r in parse_report(text).day_records if r.fid is None]
+    assert len(no_fid) == 2  # R5, R6
+    assert all(r.journey_key.startswith("~") for r in no_fid)
+    assert all(not r.has_vdv and r.min_delay is None and r.max_delay is None for r in no_fid)
+
+
+def test_trip_carries_service_day(text: str) -> None:
+    assert {t.service_day for t in parse_report(text).trips} == {date(2026, 12, 9)}
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("09.12.26", date(2026, 12, 9)), ("09.12.2026", date(2026, 12, 9)), ("2026-12-09", date(2026, 12, 9))],
+)
+def test_service_day_formats(text: str, raw: str, expected: date) -> None:
+    changed = text.replace(
+        '"Bus 101";"1001#SRC1";"SRC1";"Bus";"09.12.26"', f'"Bus 101";"1001#SRC1";"SRC1";"Bus";"{raw}"'
+    )
+    (r1,) = [r for r in parse_report(changed).day_records if r.fid == "1001#SRC1"]
+    assert r1.service_day == expected
+
+
+@pytest.mark.parametrize("raw", ["", "31.02.26", "gestern"])
+def test_bad_service_day_skips_only_day_record(text: str, raw: str) -> None:
+    changed = text.replace(
+        '"Bus 101";"1001#SRC1";"SRC1";"Bus";"09.12.26"', f'"Bus 101";"1001#SRC1";"SRC1";"Bus";"{raw}"'
+    )
+    parsed = parse_report(changed)
+    assert len(parsed.trips) == 11  # still counted live
+    assert parsed.skipped_day_rows == 1
+    assert not [r for r in parsed.day_records if r.fid == "1001#SRC1"]

@@ -21,7 +21,7 @@ Interpretation rules carried over from oepnvpulse (see docs/entscheidungen.md):
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +56,7 @@ class Trip:
     # --- timing ---
     start_time: str | None = None
     last_seen: datetime | None = None
+    service_day: date | None = None  # Betriebstag (ev_report ``opdate``)
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,11 +75,45 @@ class SourceKey:
 
 
 @dataclass(frozen=True, slots=True)
+class TripDayRecord:
+    """One journey on one service day, as seen in one snapshot.
+
+    The store folds these into the day memory (``trip_day``): smallest and
+    largest delay, number of sightings, VDV ever seen. The columns mirror what
+    the weekly RBL evaluation uses (decision 2026-12-09).
+
+    ``journey_key`` is the FID; rows without FID get ``~`` + planned run, so
+    they are kept apart but can never collide with a real FID.
+    """
+
+    service_day: date
+    journey_key: str
+    fid: str | None
+    line: str | None
+    product: str | None
+    quelle: str | None
+    info_ev: str | None
+    op_short: str | None
+    op_full: str | None
+    first_stop_no: str | None
+    first_stop_name: str | None
+    first_departure: str | None
+    last_stop_no: str | None
+    last_stop_name: str | None
+    last_arrival: str | None
+    is_extra: bool
+    has_vdv: bool
+    min_delay: int | None
+    max_delay: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class FetchResult:
     """What a source adapter returns for one poll."""
 
     key: SourceKey
     trips: list[Trip] = field(default_factory=list)
+    day_records: list[TripDayRecord] = field(default_factory=list)
     row_limit: int | None = None
     limit_hit: bool = False
     observed_at: datetime | None = None

@@ -141,3 +141,10 @@ def test_trips_without_anchor_are_never_merged() -> None:
 def test_merge_order_is_deterministic() -> None:
     trips = [_obs("B", delay=1, line="2"), _obs("A", delay=1, line="1"), _obs("B", delay=3, line="2")]
     assert [t.journey_ref for t in merge_journeys(trips)] == ["B", "A"]  # first appearance
+
+
+def test_ever_predicted_survives_merge() -> None:
+    a = Trip(journey_ref="J1", ever_predicted=False)
+    b = Trip(journey_ref="J1", ever_predicted=True)
+    (trip,) = merge_journeys([a, b])
+    assert trip.ever_predicted is True

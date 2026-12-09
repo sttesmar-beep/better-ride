@@ -39,3 +39,39 @@ CREATE TABLE IF NOT EXISTS kpi_snapshot (
 
 CREATE INDEX IF NOT EXISTS kpi_snapshot_series
     ON kpi_snapshot (context, system_id, source, metric, bucket);
+
+-- Day memory: one row per journey and service day (decision 2026-12-09).
+-- Folded from every successful poll: smallest/largest delay, sightings, VDV
+-- ever seen. Columns mirror the weekly RBL evaluation. Kept for
+-- TRIP_DAY_RETENTION_DAYS (default 91), then pruned by the collector.
+CREATE TABLE IF NOT EXISTS trip_day (
+    context         TEXT        NOT NULL,
+    system_id       TEXT        NOT NULL,
+    source          TEXT        NOT NULL,
+    service_day     DATE        NOT NULL,
+    journey_key     TEXT        NOT NULL,  -- FID, or "~" + planned run without FID
+    fid             TEXT,
+    line            TEXT,
+    product         TEXT,
+    quelle          TEXT,
+    info_ev         TEXT,
+    op_short        TEXT,
+    op_full         TEXT,
+    first_stop_no   TEXT,
+    first_stop_name TEXT,
+    first_departure TEXT,
+    last_stop_no    TEXT,
+    last_stop_name  TEXT,
+    last_arrival    TEXT,
+    is_extra        BOOLEAN     NOT NULL,
+    has_vdv         BOOLEAN     NOT NULL,
+    min_delay       INTEGER,
+    max_delay       INTEGER,
+    sightings            INTEGER NOT NULL,
+    sightings_with_delay INTEGER NOT NULL,
+    first_seen      TIMESTAMPTZ NOT NULL,
+    last_seen       TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (context, system_id, source, service_day, journey_key)
+);
+
+CREATE INDEX IF NOT EXISTS trip_day_by_day ON trip_day (service_day);

@@ -6,9 +6,10 @@ Every statement is parameterized. The schema is applied idempotently from
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, date, datetime, timedelta
 from importlib import resources
+from typing import Any
 
 import psycopg
 from psycopg import Connection
@@ -17,7 +18,7 @@ from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
 
 from better_ride.kpi import Metric
-from better_ride.model import SourceKey
+from better_ride.model import SourceKey, TripDayRecord
 
 BUCKET_MINUTES = 15
 
@@ -191,3 +192,172 @@ class Store:
                 """
             ).fetchall()
         return [SourceKey(r["context"], r["system_id"], r["source"]) for r in result]
+
+    # --- day memory (trip_day) ---
+
+    def upsert_trip_days(
+        self, key: SourceKey, records: Sequence[TripDayRecord], *, observed_at: datetime
+    ) -> None:
+        """Fold one poll's day records into the day memory.
+
+        A poll counts once per journey: writing the same poll twice, or an
+        older poll arriving late, changes nothing (``last_seen`` guard).
+        Master data (line, operator, info_EV, stops) follows the latest poll.
+        """
+        if not records:
+            return
+        rows = [
+            (
+                key.context,
+                key.system_id,
+                key.source,
+                r.service_day,
+                r.journey_key,
+                r.fid,
+                r.line,
+                r.product,
+                r.quelle,
+                r.info_ev,
+                r.op_short,
+                r.op_full,
+                r.first_stop_no,
+                r.first_stop_name,
+                r.first_departure,
+                r.last_stop_no,
+                r.last_stop_name,
+                r.last_arrival,
+                r.is_extra,
+                r.has_vdv,
+                r.min_delay,
+                r.max_delay,
+                1 if r.max_delay is not None else 0,
+                observed_at,
+                observed_at,
+            )
+            for r in records
+        ]
+        with self._pool.connection() as conn:
+            conn.cursor().executemany(
+                """
+                INSERT INTO trip_day AS t
+                    (context, system_id, source, service_day, journey_key, fid, line, product,
+                     quelle, info_ev, op_short, op_full, first_stop_no, first_stop_name,
+                     first_departure, last_stop_no, last_stop_name, last_arrival, is_extra,
+                     has_vdv, min_delay, max_delay, sightings, sightings_with_delay,
+                     first_seen, last_seen)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, 1, %s, %s, %s)
+                ON CONFLICT (context, system_id, source, service_day, journey_key)
+                DO UPDATE SET
+                    fid = EXCLUDED.fid,
+                    line = EXCLUDED.line,
+                    product = EXCLUDED.product,
+                    quelle = EXCLUDED.quelle,
+                    info_ev = EXCLUDED.info_ev,
+                    op_short = EXCLUDED.op_short,
+                    op_full = EXCLUDED.op_full,
+                    first_stop_no = EXCLUDED.first_stop_no,
+                    first_stop_name = EXCLUDED.first_stop_name,
+                    first_departure = EXCLUDED.first_departure,
+                    last_stop_no = EXCLUDED.last_stop_no,
+                    last_stop_name = EXCLUDED.last_stop_name,
+                    last_arrival = EXCLUDED.last_arrival,
+                    is_extra = EXCLUDED.is_extra,
+                    has_vdv = t.has_vdv OR EXCLUDED.has_vdv,
+                    min_delay = LEAST(t.min_delay, EXCLUDED.min_delay),
+                    max_delay = GREATEST(t.max_delay, EXCLUDED.max_delay),
+                    sightings = t.sightings + 1,
+                    sightings_with_delay = t.sightings_with_delay + EXCLUDED.sightings_with_delay,
+                    last_seen = EXCLUDED.last_seen
+                WHERE EXCLUDED.last_seen > t.last_seen
+                """,
+                rows,
+            )
+            conn.commit()
+
+    def get_trip_day(self, key: SourceKey, service_day: date, journey_key: str) -> dict[str, Any] | None:
+        """One day-memory row, or ``None``."""
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM trip_day
+                WHERE context = %s AND system_id = %s AND source = %s
+                  AND service_day = %s AND journey_key = %s
+                """,
+                (key.context, key.system_id, key.source, service_day, journey_key),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def predicted_journeys(
+        self, key: SourceKey, journeys: Iterable[tuple[date, str]]
+    ) -> set[tuple[date, str]]:
+        """Which of the given (service day, journey key) ever had a delay that day."""
+        wanted = list(journeys)
+        if not wanted:
+            return set()
+        with self._pool.connection() as conn:
+            result = conn.execute(
+                """
+                SELECT service_day, journey_key FROM trip_day
+                WHERE context = %s AND system_id = %s AND source = %s
+                  AND (service_day, journey_key) IN (
+                      SELECT * FROM unnest(%s::date[], %s::text[])
+                  )
+                  AND max_delay IS NOT NULL
+                """,
+                (
+                    key.context,
+                    key.system_id,
+                    key.source,
+                    [d for d, _ in wanted],
+                    [j for _, j in wanted],
+                ),
+            ).fetchall()
+        return {(row["service_day"], row["journey_key"]) for row in result}
+
+    def prune_trip_days(self, *, older_than: date) -> int:
+        """Delete day memory before ``older_than``. Returns the number of rows deleted."""
+        with self._pool.connection() as conn:
+            cursor = conn.execute("DELETE FROM trip_day WHERE service_day < %s", (older_than,))
+            conn.commit()
+            return cursor.rowcount
+
+    def trip_days(self, key: SourceKey, days: Sequence[date]) -> list[dict[str, Any]]:
+        """Day-memory rows of one source for the given service days, sorted."""
+        if not days:
+            return []
+        with self._pool.connection() as conn:
+            result = conn.execute(
+                """
+                SELECT * FROM trip_day
+                WHERE context = %s AND system_id = %s AND source = %s
+                  AND service_day = ANY(%s)
+                ORDER BY service_day, journey_key
+                """,
+                (key.context, key.system_id, key.source, list(days)),
+            ).fetchall()
+        return [dict(row) for row in result]
+
+    def poll_coverage(
+        self, key: SourceKey, days: Sequence[date], *, interval_seconds: float
+    ) -> dict[date, float]:
+        """Successful polls per local day (Europe/Berlin) / expected polls, capped at 1.0.
+
+        Days without any successful poll are absent from the result.
+        """
+        if not days:
+            return {}
+        expected = 86400 / interval_seconds
+        with self._pool.connection() as conn:
+            result = conn.execute(
+                """
+                SELECT (observed_at AT TIME ZONE 'Europe/Berlin')::date AS day, count(*) AS n
+                FROM fetch_run
+                WHERE context = %s AND system_id = %s AND source = %s AND ok
+                  AND (observed_at AT TIME ZONE 'Europe/Berlin')::date = ANY(%s)
+                GROUP BY 1
+                ORDER BY 1
+                """,
+                (key.context, key.system_id, key.source, list(days)),
+            ).fetchall()
+        return {row["day"]: min(1.0, row["n"] / expected) for row in result}

@@ -37,6 +37,7 @@ def _settings(**over: object) -> Settings:
         "hapi_access_id": None,
         "hapi_stop_ext_ids": (),
         "ev_report_url": None,
+        "trip_day_retention_days": 91,
         "app_password_hash": None,
         "session_secret": "test-secret",
         "login_max_attempts": 3,

@@ -22,6 +22,7 @@ def _merge_pair(a: Trip, b: Trip) -> Trip:
         has_vdv=a.has_vdv or b.has_vdv,
         has_prediction=a.has_prediction or b.has_prediction,
         delay_minutes=max(delays) if delays else None,
+        ever_predicted=a.ever_predicted or b.ever_predicted,
         is_extra=a.is_extra or b.is_extra,
         is_mandatory=a.is_mandatory or b.is_mandatory,
     )

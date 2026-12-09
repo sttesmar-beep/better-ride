@@ -48,6 +48,13 @@ Die Datenbank-Integrationstests laufen nur mit einer **Wegwerf**-Datenbank (sie 
 | RTCockpit (intern) | vorgesehen, Adapter folgt bei Zugang |
 | GTFS-RT, VDV/Mobilithek, eigene RBL-Daten | vorgesehen |
 
+## Gegenprobe mit einer Wochendatei
+Vergleicht das Tagesgedächtnis (`trip_day`) mit einer Wochendatei im Format der RBL-Auswertung, je Betriebstag:
+```bash
+uv run python -m better_ride compare-week /pfad/zur/woche.csv
+```
+Die Datei wird nur gelesen. Echte Wochendateien gehören nicht ins Repository.
+
 ## Betrieb
 Update, Sicherung und Ernstfall: siehe [`docs/betrieb.md`](docs/betrieb.md) (wird in Schritt 4 ausgefüllt).
 

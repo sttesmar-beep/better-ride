@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import getpass
 import sys
+from pathlib import Path
 
 from better_ride.config import load_settings
 from better_ride.db import Store
 from better_ride.db.store import check_connection
 from better_ride.logging_setup import get_logger, setup_logging
+from better_ride.model import SourceKey
 from better_ride.security import hash_password
 
 log = get_logger(__name__)
@@ -41,7 +43,7 @@ def _cmd_collect() -> int:
     settings = load_settings()
     store = Store(settings.database_url)
     store.open()
-    collector = Collector(store)
+    collector = Collector(store, retention_days=settings.trip_day_retention_days)
     enabled = 0
     for source, interval in build_sources(settings):
         collector.add(source, interval_seconds=interval)
@@ -70,6 +72,30 @@ def _cmd_serve(host: str, port: int) -> int:  # pragma: no cover - server
     return 0
 
 
+def _cmd_compare_week(path: str, key: SourceKey) -> int:
+    """Gegenprobe: Tagesgedächtnis gegen eine Wochendatei (Markdown auf stdout)."""
+    from better_ride.compare import compare_days, parse_weekly_file, render_report
+    from better_ride.sources.base import SourceError
+    from better_ride.sources.registry import EV_REPORT_INTERVAL_SECONDS
+
+    try:
+        weekly = parse_weekly_file(Path(path).read_bytes())
+    except (OSError, SourceError) as exc:
+        log.error("Wochendatei nicht lesbar: %s", exc)
+        return 1
+    days = sorted({row.service_day for row in weekly})
+    settings = load_settings()
+    store = Store(settings.database_url)
+    store.open()
+    try:
+        memory = store.trip_days(key, days)
+        coverage = store.poll_coverage(key, days, interval_seconds=EV_REPORT_INTERVAL_SECONDS)
+    finally:
+        store.close()
+    sys.stdout.write(render_report(compare_days(weekly, memory, coverage=coverage)) + "\n")
+    return 0
+
+
 def _cmd_hash_password() -> int:
     pw = getpass.getpass("Neues Passwort: ")
     again = getpass.getpass("Wiederholen: ")
@@ -90,6 +116,11 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     sub.add_parser("hash-password", help="Passwort-Hash erzeugen")
+    compare = sub.add_parser("compare-week", help="Gegenprobe Tagesgedächtnis gegen Wochendatei")
+    compare.add_argument("path", help="Wochendatei im Format der RBL-Auswertung (CSV)")
+    compare.add_argument("--context", default="hrt1")
+    compare.add_argument("--system-id", default="hrt2")
+    compare.add_argument("--source", default="ev_report")
 
     args = parser.parse_args(argv)
     if args.command == "init-db":
@@ -100,6 +131,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_serve(args.host, args.port)
     if args.command == "hash-password":
         return _cmd_hash_password()
+    if args.command == "compare-week":
+        return _cmd_compare_week(args.path, SourceKey(args.context, args.system_id, args.source))
     return 2
 
 
