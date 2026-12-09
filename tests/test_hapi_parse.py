@@ -15,7 +15,8 @@ import pytest
 
 from better_ride.kpi import Metric, compute_kpis
 from better_ride.model import Trip
-from better_ride.sources.hapi import merge_journeys, parse_board, parse_departure
+from better_ride.sources.hapi import parse_board, parse_departure
+from better_ride.sources.merge import merge_journeys
 
 FIXTURE = Path(__file__).parent / "fixtures" / "hapi_departure_board_3000010.json"
 
@@ -40,8 +41,8 @@ def test_anchor_is_full_journey_ref_and_never_empty(board: dict[str, Any]) -> No
     raw = _dep(board, "Tram 11")
     trip = parse_departure(raw)
     # The real ref ends with '#', so a "suffix after the last #" would be empty.
-    assert trip.fid_suffix
-    assert trip.fid_suffix == raw["JourneyDetailRef"]["ref"]
+    assert trip.journey_ref
+    assert trip.journey_ref == raw["JourneyDetailRef"]["ref"]
 
 
 def test_delayed_trip(board: dict[str, Any]) -> None:
@@ -85,7 +86,7 @@ def test_empty_and_malformed_boards() -> None:
 def test_departure_with_almost_nothing() -> None:
     trip = parse_departure({})
     assert trip.line is None
-    assert trip.fid_suffix is None
+    assert trip.journey_ref is None
     assert trip.delay_minutes is None
     assert trip.has_prediction is False
 
@@ -95,7 +96,7 @@ def test_departure_with_almost_nothing() -> None:
 
 def _obs(anchor: str | None, *, delay: int | None, extra: bool = False, line: str = "S3") -> Trip:
     return Trip(
-        fid_suffix=anchor,
+        journey_ref=anchor,
         line=line,
         has_operator_data=True,
         has_vdv=delay is not None,
@@ -139,4 +140,4 @@ def test_trips_without_anchor_are_never_merged() -> None:
 
 def test_merge_order_is_deterministic() -> None:
     trips = [_obs("B", delay=1, line="2"), _obs("A", delay=1, line="1"), _obs("B", delay=3, line="2")]
-    assert [t.fid_suffix for t in merge_journeys(trips)] == ["B", "A"]  # first appearance
+    assert [t.journey_ref for t in merge_journeys(trips)] == ["B", "A"]  # first appearance

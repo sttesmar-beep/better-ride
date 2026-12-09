@@ -7,7 +7,6 @@ contains the request URL would leak it (found on the server 2026-12-09).
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator
 
 import httpx
 import pytest
@@ -18,23 +17,6 @@ from better_ride.sources.base import SourceError
 from better_ride.sources.hapi import HapiSource
 
 KEY = "geheim-0000-1111-2222-schluessel"
-
-
-@pytest.fixture
-def mock_http(
-    monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[Callable[[Callable[[httpx.Request], httpx.Response]], None]]:
-    """Route every httpx.Client through a MockTransport with the given handler."""
-    original = httpx.Client.__init__
-
-    def install(handler: Callable[[httpx.Request], httpx.Response]) -> None:
-        def patched(self: httpx.Client, *args: object, **kwargs: object) -> None:
-            kwargs["transport"] = httpx.MockTransport(handler)
-            original(self, *args, **kwargs)  # type: ignore[arg-type]
-
-        monkeypatch.setattr(httpx.Client, "__init__", patched)
-
-    yield install
 
 
 def _source() -> HapiSource:

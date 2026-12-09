@@ -76,7 +76,8 @@ Ist das Projekt neu (Abschnitt „Dieses Projekt“ noch leer), zuerst `PROJEKTS
 - Wie wird ausgeliefert / Server: kleiner Hostinger-Server, Dienst + Reverse-Proxy mit HTTPS (Schritt 4 offen).
 - Push-Befehl / Branch: noch festzulegen (Projektstart Schritt 5).
 - Besonderheiten:
-  - Kennzahlen **nur** in `kpi.py` berechnen. Quellen-IDs sind systemlokal; stabiler Anker ist der FID-Suffix.
+  - Kennzahlen **nur** in `kpi.py` berechnen. Quellen-IDs sind systemlokal; eine Fahrt heißt `journey_ref` (ev_report: ganze FID; der Suffix ist der Lieferant), Doppelfahrten über `schedule_key`.
   - Fehlende Abrufe bleiben Lücken, nie interpolieren. Bei erreichtem Zeilenlimit ist Abwesenheit nicht deutbar.
   - Schlüssel jeder Kennzahl: `context` + `system_id` + `source` + 15-Minuten-Raster.
-  - HAPI-Key (`RMV_HAPI_ACCESS_ID`) nur in der Geheimnis-Datei außerhalb des Repos, nie in Code/Tests/Logs.
+  - HAPI-Key (`RMV_HAPI_ACCESS_ID`) und ev_report-Adresse (`EV_REPORT_URL`) nur in der Geheimnis-Datei außerhalb des
+    Repos, nie in Code/Tests/Logs. Repo ist öffentlich: Testdaten nur künstlich.

@@ -54,6 +54,10 @@ def _schema_sql() -> str:
     return resources.files("better_ride.db").joinpath("schema.sql").read_text(encoding="utf-8")
 
 
+def _migrations_sql() -> str:
+    return resources.files("better_ride.db").joinpath("migrations.sql").read_text(encoding="utf-8")
+
+
 class Store:
     """Thin wrapper around a psycopg connection pool."""
 
@@ -75,9 +79,10 @@ class Store:
         self._pool.close()
 
     def init_schema(self) -> None:
-        sql = _schema_sql()
+        """Create tables and apply data migrations, in one transaction (idempotent)."""
         with self._pool.connection() as conn:
-            conn.execute(sql)
+            conn.execute(_schema_sql())
+            conn.execute(_migrations_sql())
             conn.commit()
 
     def record_fetch(

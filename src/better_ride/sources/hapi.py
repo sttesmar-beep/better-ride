@@ -7,8 +7,8 @@ environment -- it is never stored in the repository.
 Scope note (known limitation): HAPI exposes per-stop departure boards, not a
 single region-wide "all visible trips" feed like ev_report. This adapter polls
 the ``departureBoard`` for a configured set of stop IDs and aggregates them.
-The region-wide counts that oepnvpulse gets from ev_report are therefore
-approximated from the watched stops until the ev_report adapter is wired up.
+Region-wide counts come from the ev_report adapter; HAPI runs under its own
+context (``hapi``) so the two are never mixed.
 
 A journey passing several watched stops is counted once (``merge_journeys``,
 decision 2026-12-09): prediction if any stop has realtime, highest delay wins.
@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -32,6 +31,7 @@ import httpx
 from better_ride.logging_setup import get_logger
 from better_ride.model import FetchResult, SourceKey, Trip
 from better_ride.sources.base import Source, SourceError
+from better_ride.sources.merge import merge_journeys
 
 log = get_logger(__name__)
 
@@ -104,7 +104,7 @@ def parse_departure(departure: dict[str, Any]) -> Trip:
 
     return Trip(
         source_id=str(admin) if admin else None,
-        fid_suffix=_journey_anchor(departure),
+        journey_ref=_journey_anchor(departure),
         line=str(line) if line is not None else None,
         has_operator_data=product is not None,
         has_vdv=has_prediction,
@@ -123,42 +123,6 @@ def parse_board(payload: dict[str, Any]) -> list[Trip]:
     if not isinstance(departures, list):
         return []
     return [parse_departure(d) for d in departures if isinstance(d, dict)]
-
-
-def _merge_pair(a: Trip, b: Trip) -> Trip:
-    """Combine two observations of the same journey (rules: decision 2026-12-09)."""
-    delays = [d for d in (a.delay_minutes, b.delay_minutes) if d is not None]
-    return replace(
-        a,
-        has_operator_data=a.has_operator_data or b.has_operator_data,
-        has_vdv=a.has_vdv or b.has_vdv,
-        has_prediction=a.has_prediction or b.has_prediction,
-        delay_minutes=max(delays) if delays else None,
-        is_extra=a.is_extra or b.is_extra,
-        is_mandatory=a.is_mandatory or b.is_mandatory,
-    )
-
-
-def merge_journeys(trips: Sequence[Trip]) -> list[Trip]:
-    """Count each journey once across all watched stops.
-
-    Observations sharing the same anchor are merged: the journey has a
-    prediction if any stop has realtime, and its delay is the highest one seen.
-    Trips without an anchor are kept as they are (never merged). The result
-    keeps the order of first appearance, so it is deterministic.
-    """
-    merged: dict[str, Trip] = {}
-    result: list[Trip | str] = []
-    for trip in trips:
-        anchor = trip.fid_suffix
-        if anchor is None:
-            result.append(trip)
-        elif anchor in merged:
-            merged[anchor] = _merge_pair(merged[anchor], trip)
-        else:
-            merged[anchor] = trip
-            result.append(anchor)
-    return [merged[item] if isinstance(item, str) else item for item in result]
 
 
 class HapiSource(Source):

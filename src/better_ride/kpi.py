@@ -44,16 +44,17 @@ def count_duplicate_trips(trips: Sequence[Trip]) -> int:
     """Exact scheduled/extra pairs visible at the same time.
 
     A duplicate is counted when a scheduled trip and an extra trip share the
-    same stable anchor (``fid_suffix``) and line. Counted once per colliding
-    pair, matching oepnvpulse's "exakte Soll-/Zusatz-Paare".
+    same planned run (``schedule_key``: line, first stop, departure, last
+    stop). Counted once per colliding key, matching oepnvpulse's "exakte
+    Soll-/Zusatz-Paare". Trips without a key are never paired.
     """
-    scheduled: set[tuple[str, str | None]] = set()
-    extra: set[tuple[str, str | None]] = set()
+    scheduled: set[str] = set()
+    extra: set[str] = set()
     for trip in trips:
-        if trip.fid_suffix is None:
+        if trip.schedule_key is None:
             continue
         bucket = extra if trip.is_extra else scheduled
-        bucket.add((trip.fid_suffix, trip.line))
+        bucket.add(trip.schedule_key)
     return len(scheduled & extra)
 
 

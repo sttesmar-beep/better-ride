@@ -51,16 +51,23 @@ def test_never_predicted_requires_vdv_and_no_history() -> None:
     assert kpis[Metric.WITHOUT_PREDICTION] == 2
 
 
-def test_duplicate_trips_match_scheduled_and_extra_on_anchor() -> None:
-    sched = make_trip(line="Bus 1", fid_suffix="X", is_extra=False)
-    extra = make_trip(line="Bus 1", fid_suffix="X", is_extra=True)
-    other = make_trip(line="Bus 1", fid_suffix="Y", is_extra=True)
+def test_duplicate_trips_match_scheduled_and_extra_on_schedule_key() -> None:
+    sched = make_trip(journey_ref="X#SRC1", schedule_key="Bus 1|100|14:30|200", is_extra=False)
+    extra = make_trip(journey_ref=None, schedule_key="Bus 1|100|14:30|200", is_extra=True)
+    other = make_trip(journey_ref=None, schedule_key="Bus 1|100|14:45|200", is_extra=True)
     assert count_duplicate_trips([sched, extra, other]) == 1
 
 
-def test_duplicate_ignores_missing_anchor() -> None:
-    sched = make_trip(fid_suffix=None, is_extra=False)
-    extra = make_trip(fid_suffix=None, is_extra=True)
+def test_duplicate_ignores_missing_schedule_key() -> None:
+    sched = make_trip(schedule_key=None, is_extra=False)
+    extra = make_trip(schedule_key=None, is_extra=True)
+    assert count_duplicate_trips([sched, extra]) == 0
+
+
+def test_same_journey_ref_is_not_a_duplicate_by_itself() -> None:
+    # journey_ref identifies one journey; only schedule_key pairs Soll and Zusatz.
+    sched = make_trip(journey_ref="X#SRC1", schedule_key=None, is_extra=False)
+    extra = make_trip(journey_ref="X#SRC1", schedule_key=None, is_extra=True)
     assert count_duplicate_trips([sched, extra]) == 0
 
 

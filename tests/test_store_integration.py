@@ -23,8 +23,8 @@ DB_URL = os.environ.get("BETTER_RIDE_TEST_DATABASE_URL")
 
 pytestmark = pytest.mark.skipif(not DB_URL, reason="BETTER_RIDE_TEST_DATABASE_URL nicht gesetzt")
 
-KEY_HRT1 = SourceKey("hrt1", "hrt2", "hapi")
-KEY_HRT2 = SourceKey("hrt2", "hrt2", "hapi")  # same collector room, other context
+KEY_HRT1 = SourceKey("hrt1", "hrt2", "ev_report")
+KEY_HRT2 = SourceKey("hrt2", "hrt2", "ev_report")  # same collector room, other context
 
 
 @pytest.fixture
@@ -106,3 +106,40 @@ def test_poll_failure_records_run_but_leaves_gap(store: Store) -> None:
     assert row is not None
     assert row["ok"] is False
     assert row["error"] == "simulated outage"
+
+
+# --- migration 2026-12-09: HAPI rows move from hrt1/hrt2 to their own context ---
+
+OLD_HAPI = SourceKey("hrt1", "hrt2", "hapi")
+NEW_HAPI = SourceKey("hapi", "rmv-open-data", "hapi")
+
+
+def test_init_schema_moves_old_hapi_rows(store: Store) -> None:
+    store.write_kpis(OLD_HAPI, {Metric.VISIBLE_TRIPS: 600}, observed_at=_at(10, 1))
+    store.write_kpis(OLD_HAPI, {Metric.VISIBLE_TRIPS: 650}, observed_at=_at(10, 16))
+    store.record_fetch(OLD_HAPI, observed_at=_at(10, 16), ok=True, row_count=650)
+    # ev_report under hrt1/hrt2 must stay where it is
+    store.write_kpis(KEY_HRT1, {Metric.VISIBLE_TRIPS: 3500}, observed_at=_at(10, 1))
+
+    store.init_schema()
+
+    assert store.latest_kpis(OLD_HAPI) == {}
+    assert store.latest_kpis(NEW_HAPI) == {"visible_trips": 650}
+    assert [v for _, v in store.history(NEW_HAPI, Metric.VISIBLE_TRIPS, since=_at(0, 0))] == [600, 650]
+    assert store.latest_kpis(KEY_HRT1) == {"visible_trips": 3500}
+    assert OLD_HAPI not in list(store.known_sources())
+    with store._pool.connection() as conn:
+        runs = conn.execute(
+            "SELECT context, system_id FROM fetch_run WHERE source = %s", ("hapi",)
+        ).fetchall()
+    assert [(r["context"], r["system_id"]) for r in runs] == [("hapi", "rmv-open-data")]
+
+
+def test_migration_keeps_newer_row_on_conflict(store: Store) -> None:
+    # same bucket under both keys (e.g. new collector already wrote): new key wins
+    store.write_kpis(OLD_HAPI, {Metric.VISIBLE_TRIPS: 1}, observed_at=_at(11, 1))
+    store.write_kpis(NEW_HAPI, {Metric.VISIBLE_TRIPS: 2}, observed_at=_at(11, 2))
+    store.init_schema()
+    store.init_schema()  # idempotent
+    assert store.latest_kpis(NEW_HAPI) == {"visible_trips": 2}
+    assert store.latest_kpis(OLD_HAPI) == {}

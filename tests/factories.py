@@ -20,13 +20,15 @@ def make_trip(
     ever_predicted: bool = True,
     is_extra: bool = False,
     is_mandatory: bool = False,
-    fid_suffix: str | None = "fid-1",
+    journey_ref: str | None = "fid-1",
+    schedule_key: str | None = None,
     has_operator_data: bool = True,
 ) -> Trip:
     return Trip(
         source_id="1",
-        fid_suffix=fid_suffix,
+        journey_ref=journey_ref,
         line=line,
+        schedule_key=schedule_key,
         has_operator_data=has_operator_data,
         has_vdv=has_vdv,
         has_prediction=has_prediction,
@@ -54,7 +56,7 @@ def random_trips(n: int, *, seed: int = 1234) -> list[Trip]:
                 ever_predicted=rng.random() > 0.1,
                 is_extra=rng.random() > 0.9,
                 is_mandatory=rng.random() > 0.7,
-                fid_suffix=f"fid-{i % 7}",
+                journey_ref=f"fid-{i % 7}",
             )
         )
     return trips

@@ -59,3 +59,26 @@ def test_stop_ext_ids_default_empty(monkeypatch) -> None:
     monkeypatch.delenv("RMV_HAPI_STOP_EXT_IDS", raising=False)
     monkeypatch.delenv(ENV_FILE_VAR, raising=False)
     assert load_settings().hapi_stop_ext_ids == ()
+
+
+def test_ev_report_url_is_read_from_env_file(monkeypatch, tmp_path: Path) -> None:
+    env = tmp_path / "secret.env"
+    env.write_text("EV_REPORT_URL=https://example.invalid/ev?x=1&y=2\n", encoding="utf-8")
+    monkeypatch.delenv("EV_REPORT_URL", raising=False)
+    monkeypatch.setenv(ENV_FILE_VAR, str(env))
+    settings = load_settings()
+    assert settings.ev_report_url == "https://example.invalid/ev?x=1&y=2"
+    assert settings.ev_report_configured
+
+
+def test_ev_report_unconfigured_by_default(monkeypatch) -> None:
+    monkeypatch.delenv("EV_REPORT_URL", raising=False)
+    monkeypatch.delenv(ENV_FILE_VAR, raising=False)
+    settings = load_settings()
+    assert settings.ev_report_url is None
+    assert not settings.ev_report_configured
+
+
+def test_empty_ev_report_url_counts_as_unconfigured(monkeypatch) -> None:
+    monkeypatch.setenv("EV_REPORT_URL", "")
+    assert not load_settings().ev_report_configured

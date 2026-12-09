@@ -36,6 +36,7 @@ def _settings(**over: object) -> Settings:
         "hapi_base_url": "https://www.rmv.de/hapi",
         "hapi_access_id": None,
         "hapi_stop_ext_ids": (),
+        "ev_report_url": None,
         "app_password_hash": None,
         "session_secret": "test-secret",
         "login_max_attempts": 3,

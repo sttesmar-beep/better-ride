@@ -56,6 +56,7 @@ class Settings:
     hapi_base_url: str
     hapi_access_id: str | None
     hapi_stop_ext_ids: tuple[str, ...]
+    ev_report_url: str | None
     app_password_hash: str | None
     session_secret: str
     login_max_attempts: int
@@ -65,6 +66,10 @@ class Settings:
     @property
     def hapi_configured(self) -> bool:
         return bool(self.hapi_access_id)
+
+    @property
+    def ev_report_configured(self) -> bool:
+        return bool(self.ev_report_url)
 
 
 def load_settings() -> Settings:
@@ -88,6 +93,7 @@ def load_settings() -> Settings:
             for part in (_read(file_values, "RMV_HAPI_STOP_EXT_IDS", "") or "").split(",")
             if part.strip()
         ),
+        ev_report_url=_read(file_values, "EV_REPORT_URL") or None,
         app_password_hash=_read(file_values, "APP_PASSWORD_HASH"),
         session_secret=_read(file_values, "SESSION_SECRET", "dev-insecure-change-me") or "",
         login_max_attempts=int(_read(file_values, "LOGIN_MAX_ATTEMPTS", "5") or "5"),

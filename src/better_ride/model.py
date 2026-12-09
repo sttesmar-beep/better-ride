@@ -6,8 +6,12 @@ Every adapter maps its raw payload onto :class:`Trip`, so the KPI computation
 Interpretation rules carried over from oepnvpulse (see docs/entscheidungen.md):
 
 * Source IDs are *system-local*. The same number in two sources is not the
-  same vehicle/trip. The stable anchor across sources is the FID suffix
-  (``fid_suffix``), not ``source_id``.
+  same vehicle/trip. Within one source, a journey is identified by
+  ``journey_ref`` (ev_report: the full FID, HAPI: ``JourneyDetailRef.ref``).
+  The FID suffix after ``#`` names the data supplier, not the journey; it is
+  kept as ``source_id`` (decision 2026-12-09).
+* ``schedule_key`` describes the planned run (line, first stop, departure,
+  last stop). A scheduled and an extra trip with the same key are a duplicate.
 * Absence of a trip does not by itself mean a cancellation.
 * If a fetch hit the row limit, absence is explicitly *not* interpretable;
   the collector records ``limit_hit`` so KPIs from such a snapshot can be
@@ -30,10 +34,11 @@ class Trip:
     "no prediction" vs ``delay_minutes=0`` "on time").
     """
 
-    # --- identity (all system-local except fid_suffix) ---
+    # --- identity (all system-local) ---
     source_id: str | None = None
-    fid_suffix: str | None = None
+    journey_ref: str | None = None
     line: str | None = None
+    schedule_key: str | None = None
 
     # --- schedule / operator data ("op_*" in ev_report) ---
     has_operator_data: bool = False

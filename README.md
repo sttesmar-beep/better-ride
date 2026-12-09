@@ -32,9 +32,9 @@ Die Datenbank-Integrationstests laufen nur mit einer **Wegwerf**-Datenbank (sie 
 | Bereich | Ordner/Dateien |
 |---|---|
 | Datenmodell, Kennzahlen | `src/better_ride/model.py`, `src/better_ride/kpi.py` (einzige Stelle für Kennzahlen) |
-| Quellen-Adapter | `src/better_ride/sources/` (`base.py` Schnittstelle, `hapi.py` RMV, `registry.py`) |
+| Quellen-Adapter | `src/better_ride/sources/` (`base.py` Schnittstelle, `hapi.py` RMV, `ev_report.py`, `merge.py`, `registry.py`) |
 | Collector | `src/better_ride/collector/` |
-| Datenbank | `src/better_ride/db/` (`schema.sql`, `store.py`) |
+| Datenbank | `src/better_ride/db/` (`schema.sql`, `migrations.sql`, `store.py`) |
 | Web-App | `src/better_ride/web/` |
 | Tests | `tests/` |
 | Werkzeuge/Betrieb | `tools/` |
@@ -43,8 +43,9 @@ Die Datenbank-Integrationstests laufen nur mit einer **Wegwerf**-Datenbank (sie 
 ## Quellen
 | Quelle | Status |
 |---|---|
-| RMV HAPI (HAFAS ReST) | Adapter live geprüft (5 Knoten); jede Fahrt wird einmal gezählt |
-| ev_report, RTCockpit (intern) | vorgesehen, Adapter folgt bei Zugang |
+| RMV HAPI (HAFAS ReST) | Adapter live geprüft (5 Knoten); jede Fahrt wird einmal gezählt; Kontext `hapi` |
+| ev_report (intern, hrt1) | Adapter fertig, alle 5 Minuten; Adresse nur in der Geheimnis-Datei (`EV_REPORT_URL`) |
+| RTCockpit (intern) | vorgesehen, Adapter folgt bei Zugang |
 | GTFS-RT, VDV/Mobilithek, eigene RBL-Daten | vorgesehen |
 
 ## Betrieb
