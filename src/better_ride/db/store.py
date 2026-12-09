@@ -59,6 +59,10 @@ def _migrations_sql() -> str:
     return resources.files("better_ride.db").joinpath("migrations.sql").read_text(encoding="utf-8")
 
 
+# Tables the application needs; created by ``init-db`` (schema.sql).
+EXPECTED_TABLES = ("fetch_run", "kpi_snapshot", "trip_day")
+
+
 class Store:
     """Thin wrapper around a psycopg connection pool."""
 
@@ -78,6 +82,19 @@ class Store:
 
     def close(self) -> None:
         self._pool.close()
+
+    def missing_tables(self) -> list[str]:
+        """Expected tables that do not exist yet (``init-db`` not run after an update)."""
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT table_name FROM information_schema.tables
+                WHERE table_schema = current_schema() AND table_name = ANY(%s)
+                """,
+                (list(EXPECTED_TABLES),),
+            ).fetchall()
+        present = {row["table_name"] for row in rows}
+        return [t for t in EXPECTED_TABLES if t not in present]
 
     def init_schema(self) -> None:
         """Create tables and apply data migrations, in one transaction (idempotent)."""
@@ -361,3 +378,18 @@ class Store:
                 (key.context, key.system_id, key.source, list(days)),
             ).fetchall()
         return {row["day"]: min(1.0, row["n"] / expected) for row in result}
+
+    def latest_runs_since(self, since: datetime) -> dict[SourceKey, dict[str, Any]]:
+        """Newest ``fetch_run`` per source at or after ``since``."""
+        with self._pool.connection() as conn:
+            result = conn.execute(
+                """
+                SELECT DISTINCT ON (context, system_id, source)
+                       context, system_id, source, observed_at, ok, error
+                FROM fetch_run
+                WHERE observed_at >= %s
+                ORDER BY context, system_id, source, observed_at DESC, id DESC
+                """,
+                (since,),
+            ).fetchall()
+        return {SourceKey(r["context"], r["system_id"], r["source"]): dict(r) for r in result}

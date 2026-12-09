@@ -14,7 +14,7 @@ from better_ride.db import Store
 from better_ride.kpi import compute_kpis
 from better_ride.logging_setup import get_logger
 from better_ride.model import FetchResult, Trip
-from better_ride.sources.base import Source, SourceError
+from better_ride.sources.base import Source, SourceError, safe_error_text
 
 log = get_logger(__name__)
 
@@ -40,6 +40,17 @@ def _with_day_memory(store: Store, result: FetchResult, observed_at: datetime) -
     ]
 
 
+def _record_failure(store: Store, source: Source, *, started: float, error: str) -> None:
+    """Record a failed poll; if even that fails (database down), only log it."""
+    duration_ms = int((time.monotonic() - started) * 1000)
+    try:
+        store.record_fetch(
+            source.key, observed_at=datetime.now(UTC), ok=False, duration_ms=duration_ms, error=error
+        )
+    except Exception as exc:  # broad on purpose: must not stop the collector (logged)
+        log.error("could not record failed poll for %s: %s", source.key, safe_error_text(exc))
+
+
 def poll_once(
     source: Source,
     store: Store,
@@ -49,24 +60,26 @@ def poll_once(
 ) -> bool:
     """Poll one source once; persist on success. Returns whether it succeeded.
 
-    Never raises for an expected source failure: the failure is recorded so the
-    bucket stays a gap, and the caller continues with other sources.
+    Never raises: an expected source failure (:class:`SourceError`) and any
+    unexpected error (a bug, a missing table, the database down) are recorded
+    as a failed poll, so the bucket stays a gap and the other sources go on
+    (incident 2026-12-09).
     """
     started = time.monotonic()
     try:
-        result = source.fetch()
+        return _poll(source, store, started=started, today=today, retention_days=retention_days)
     except SourceError as exc:
-        duration_ms = int((time.monotonic() - started) * 1000)
         log.warning("fetch failed for %s: %s", source.key, exc)
-        store.record_fetch(
-            source.key,
-            observed_at=datetime.now(UTC),
-            ok=False,
-            duration_ms=duration_ms,
-            error=str(exc),
-        )
-        return False
+        _record_failure(store, source, started=started, error=str(exc))
+    except Exception as exc:  # broad on purpose: one source must not stop the others (recorded)
+        error = safe_error_text(exc)
+        log.error("poll failed for %s: %s", source.key, error)
+        _record_failure(store, source, started=started, error=error)
+    return False
 
+
+def _poll(source: Source, store: Store, *, started: float, today: date | None, retention_days: int) -> bool:
+    result = source.fetch()
     duration_ms = int((time.monotonic() - started) * 1000)
     observed_at = result.observed_at or datetime.now(UTC)
     trips = result.trips
@@ -109,12 +122,16 @@ class Collector:
         if source.enabled:
             self._sources.append((source, interval_seconds, 0.0))
 
+    def run_once(self) -> None:
+        """Poll every source that is due now."""
+        now = time.monotonic()
+        for index, (source, interval, due) in enumerate(self._sources):
+            if now >= due:
+                poll_once(source, self._store, retention_days=self._retention_days)
+                self._sources[index] = (source, interval, now + interval)
+
     def run_forever(self, *, tick_seconds: float = 1.0) -> None:  # pragma: no cover - loop
         log.info("collector starting with %d source(s)", len(self._sources))
         while True:
-            now = time.monotonic()
-            for index, (source, interval, due) in enumerate(self._sources):
-                if now >= due:
-                    poll_once(source, self._store, retention_days=self._retention_days)
-                    self._sources[index] = (source, interval, now + interval)
+            self.run_once()
             time.sleep(tick_seconds)

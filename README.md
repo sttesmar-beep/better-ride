@@ -37,7 +37,7 @@ Die Datenbank-Integrationstests laufen nur mit einer **Wegwerf**-Datenbank (sie 
 | Datenbank | `src/better_ride/db/` (`schema.sql`, `migrations.sql`, `store.py`) |
 | Web-App | `src/better_ride/web/` |
 | Tests | `tests/` |
-| Werkzeuge/Betrieb | `tools/` |
+| Werkzeuge/Betrieb | `tools/update.sh` (Update mit Rücksprung), `src/better_ride/selfcheck.py` |
 | Doku | `docs/` |
 
 ## Quellen
@@ -56,7 +56,8 @@ uv run python -m better_ride compare-week /pfad/zur/woche.csv
 Die Datei wird nur gelesen. Echte Wochendateien gehören nicht ins Repository.
 
 ## Betrieb
-Update, Sicherung und Ernstfall: siehe [`docs/betrieb.md`](docs/betrieb.md) (wird in Schritt 4 ausgefüllt).
+Update (`better-ride-update`, mit automatischem Rücksprung), Zustand prüfen und Ernstfall: siehe
+[`docs/betrieb.md`](docs/betrieb.md). Sicherung ist noch offen.
 
 ## Code-Stil
 ruff (Format + Linter) und mypy (strict), Konfiguration in `pyproject.toml`, in der CI erzwungen.

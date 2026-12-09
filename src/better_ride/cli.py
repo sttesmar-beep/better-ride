@@ -43,6 +43,14 @@ def _cmd_collect() -> int:
     settings = load_settings()
     store = Store(settings.database_url)
     store.open()
+    missing = store.missing_tables()
+    if missing:
+        log.error(
+            "Datenbankschema unvollständig (fehlt: %s). Erst init-db ausführen, dann den Collector starten.",
+            ", ".join(missing),
+        )
+        store.close()
+        return 1
     collector = Collector(store, retention_days=settings.trip_day_retention_days)
     enabled = 0
     for source, interval in build_sources(settings):
@@ -96,6 +104,24 @@ def _cmd_compare_week(path: str, key: SourceKey) -> int:
     return 0
 
 
+def _cmd_selfcheck(since_epoch: int, wait_seconds: float) -> int:
+    """Prüfung mit echten Daten nach einem Update (0 = ok, 1 = Fehler)."""
+    from datetime import UTC, datetime
+
+    from better_ride.selfcheck import run_selfcheck
+    from better_ride.sources.registry import build_sources
+
+    settings = load_settings()
+    keys = [source.key for source, _ in build_sources(settings) if source.enabled]
+    store = Store(settings.database_url)
+    store.open()
+    try:
+        since = datetime.fromtimestamp(since_epoch, tz=UTC)
+        return 0 if run_selfcheck(store, keys, since=since, wait_seconds=wait_seconds) else 1
+    finally:
+        store.close()
+
+
 def _cmd_hash_password() -> int:
     pw = getpass.getpass("Neues Passwort: ")
     again = getpass.getpass("Wiederholen: ")
@@ -116,6 +142,9 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     sub.add_parser("hash-password", help="Passwort-Hash erzeugen")
+    check = sub.add_parser("selfcheck", help="Prüfung mit echten Daten nach einem Update")
+    check.add_argument("--since", type=int, required=True, help="Neustart-Zeitpunkt (Unix-Sekunden)")
+    check.add_argument("--wait", type=float, default=150.0, help="höchstens so lange warten (Sekunden)")
     compare = sub.add_parser("compare-week", help="Gegenprobe Tagesgedächtnis gegen Wochendatei")
     compare.add_argument("path", help="Wochendatei im Format der RBL-Auswertung (CSV)")
     compare.add_argument("--context", default="hrt1")
@@ -131,6 +160,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_serve(args.host, args.port)
     if args.command == "hash-password":
         return _cmd_hash_password()
+    if args.command == "selfcheck":
+        return _cmd_selfcheck(args.since, args.wait)
     if args.command == "compare-week":
         return _cmd_compare_week(args.path, SourceKey(args.context, args.system_id, args.source))
     return 2

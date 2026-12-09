@@ -55,3 +55,13 @@ def test_network_error_message_does_not_contain_key(mock_http) -> None:
         _source().fetch()
     assert KEY not in str(info.value)
     assert "accessId=***" in str(info.value)
+
+
+def test_safe_error_text_hides_url_queries_and_keys() -> None:
+    from better_ride.sources.base import safe_error_text
+
+    text = safe_error_text(
+        RuntimeError("GET https://intern.invalid/ev_report?user=a&token=geheim-ev failed; accessId=geheim-2")
+    )
+    assert "geheim" not in text
+    assert text.startswith("unexpected RuntimeError: GET https://intern.invalid/ev_report?***")
