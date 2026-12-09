@@ -391,3 +391,14 @@ def test_operator_rows_link_to_prefilled_blacklist() -> None:
     assert "/auswertung/blacklist?betreiber=Schlecht%20%26%20%22Co%22&amp;tag=2026-12-08" in text
     page = _eval_client(store).get("/auswertung/blacklist", params={"betreiber": 'Schlecht & "Co"'}).text
     assert 'value="Schlecht &amp; &#34;Co&#34;"' in page
+
+
+def test_sources_view_min_trips_for_source_operator_table() -> None:
+    store = EvalStore()
+    # source x operator with VDV: ITCS-A x Gute (10), RBL <B> x Schlecht (4)
+    text = _view(store, "quellen")
+    assert "1 von 2 Kombinationen" in text  # default minimum 10
+    assert "2 von 2 Kombinationen" in _view(store, "quellen", min="4")
+    assert "0 von 2 Kombinationen" in _view(store, "quellen", min="11")
+    assert "1 von 2 Kombinationen" in _view(store, "quellen", min="kaputt")  # default
+    assert 'RBL &lt;B&gt;</td><td class="r">4<' in text.replace("\n", "")  # per-source table unfiltered

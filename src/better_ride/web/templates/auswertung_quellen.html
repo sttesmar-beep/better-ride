@@ -17,12 +17,21 @@
 </section>
 <section class="panel">
     <h2>Quelle &times; Betreiber</h2>
+    <form class="filters" method="get" action="/auswertung">
+        <input type="hidden" name="ansicht" value="quellen">
+        {% for d in selected %}<input type="hidden" name="tag" value="{{ d.isoformat() }}">{% endfor %}
+        <label>Mindestens Fahrten <input type="number" name="min" min="0" value="{{ min_value }}" class="num"></label>
+        <button type="submit">Filtern</button>
+    </form>
+    <p class="hint">{{ source_operators | length }} von {{ pairs_total }} Kombinationen{% if pairs_total > source_operators | length %} (Kombinationen mit weniger als {{ min_value }} Fahrten ausgeblendet){% endif %}.</p>
     <div class="scroll">
     <table class="grid">
         <thead><tr><th>Quelle</th><th>Betreiber</th><th class="r">Fahrten</th><th class="r">Vollständig</th><th class="r">Unvollständig</th><th class="r">VDV ohne Prognose</th><th class="r">Immer 0 Min.</th></tr></thead>
         <tbody>
         {% for (quelle, op), s in source_operators %}
             <tr><td>{{ quelle or "(ohne Quelle)" }}</td><td>{{ op | operator }}</td>{{ summary_cells(s, complete, one_value, vdv_no_pred) }}<td class="r">{{ s.always_zero_share | pct }}</td></tr>
+        {% else %}
+            <tr><td colspan="7" class="empty">Keine Kombination erfüllt den Filter.</td></tr>
         {% endfor %}
         </tbody>
     </table>

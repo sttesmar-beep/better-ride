@@ -305,10 +305,14 @@ def create_app(
                 "operator_options": sorted({p.operator for p in base if p.operator}),
             }
         elif view == "quellen":
+            min_trips = _min_value(min, DEFAULT_MIN_TRIPS)
             profiles = with_vdv_only(_visible(db, selected, ("quelle",), hidden_ops))
+            pairs = summarize_by(profiles, lambda p: (p.quelle, p.operator))
             context |= {
                 "sources": summarize_by(profiles, lambda p: p.quelle),
-                "source_operators": summarize_by(profiles, lambda p: (p.quelle, p.operator)),
+                "source_operators": [r for r in pairs if r[1].trips >= min_trips],
+                "pairs_total": len(pairs),
+                "min_value": min_trips,
             }
         elif view == "null":
             min_basis = _min_value(min, DEFAULT_MIN_BASIS)
