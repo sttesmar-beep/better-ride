@@ -71,19 +71,30 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             return store
         raise HTTPException(status_code=503, detail="Datenspeicher nicht verfügbar.")
 
-    def require_login(request: Request) -> None:
+    def is_logged_in(request: Request) -> bool:
         # If no password is configured, the app is open (single internal user,
         # typically behind an authenticated reverse proxy). Otherwise a valid
         # signed session cookie is required.
         if not settings.app_password_hash:
-            return
+            return True
         token = request.cookies.get(_SESSION_COOKIE)
         if not token:
-            raise HTTPException(status_code=401, detail="Anmeldung erforderlich.")
+            return False
         try:
             serializer.loads(token, max_age=_SESSION_MAX_AGE)
-        except BadSignature as exc:
-            raise HTTPException(status_code=401, detail="Sitzung ungültig.") from exc
+        except BadSignature:
+            return False
+        return True
+
+    def require_login(request: Request) -> None:
+        """For API and export endpoints: answer 401, as interfaces should."""
+        if not is_logged_in(request):
+            raise HTTPException(status_code=401, detail="Anmeldung erforderlich.")
+
+    def require_login_page(request: Request) -> None:
+        """For pages opened in a browser: send the user to the login page."""
+        if not is_logged_in(request):
+            raise HTTPException(status_code=303, headers={"Location": "/login"})
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -121,7 +132,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/", response_class=HTMLResponse)
     def dashboard(
-        request: Request, _: None = Depends(require_login), db: Store = Depends(get_store)
+        request: Request, _: None = Depends(require_login_page), db: Store = Depends(get_store)
     ) -> HTMLResponse:
         sources = db.known_sources()
         panels = []

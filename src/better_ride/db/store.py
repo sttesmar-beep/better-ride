@@ -10,7 +10,9 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from importlib import resources
 
+import psycopg
 from psycopg import Connection
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
 
@@ -25,6 +27,27 @@ def bucket_15min(moment: datetime) -> datetime:
     moment = moment.astimezone(UTC)
     discard = (moment.minute % BUCKET_MINUTES) * 60 + moment.second
     return (moment - timedelta(seconds=discard)).replace(microsecond=0)
+
+
+def check_connection(database_url: str, *, timeout_seconds: int = 5) -> str | None:
+    """Try one direct connection. Return ``None`` if it works, else a short reason.
+
+    Used before starting the pool, which would otherwise retry silently for
+    30 s. The password is stripped from the reason, just in case a driver
+    message ever echoes it.
+    """
+    try:
+        with psycopg.connect(database_url, connect_timeout=timeout_seconds):
+            return None
+    except psycopg.OperationalError as exc:
+        reason = " ".join(str(exc).split())
+        try:
+            password = conninfo_to_dict(database_url).get("password")
+        except psycopg.ProgrammingError:
+            password = None
+        if password:
+            reason = reason.replace(str(password), "***")
+        return reason
 
 
 def _schema_sql() -> str:

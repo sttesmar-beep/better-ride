@@ -59,10 +59,30 @@ def test_dashboard_open_when_no_password_set() -> None:
     assert "3133" in resp.text
 
 
-def test_dashboard_requires_login_when_password_set() -> None:
+def test_dashboard_redirects_to_login_when_not_logged_in() -> None:
+    # A browser must land on the login page, not on a JSON error (found 2026-12-09).
     settings = _settings(app_password_hash=hash_password("geheim", n=2**8))
     client = TestClient(create_app(settings, FakeStore()), follow_redirects=False)  # type: ignore[arg-type]
-    assert client.get("/").status_code == 401
+    resp = client.get("/")
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/login"
+
+
+def test_api_and_export_still_answer_401_when_not_logged_in() -> None:
+    settings = _settings(app_password_hash=hash_password("geheim", n=2**8))
+    client = TestClient(create_app(settings, FakeStore()), follow_redirects=False)  # type: ignore[arg-type]
+    params = {"context": "hrt1", "system_id": "hrt2", "source": "hapi"}
+    assert client.get("/api/kpis", params=params).status_code == 401
+    assert client.get("/export/history.csv", params={**params, "metric": "visible_trips"}).status_code == 401
+
+
+def test_tampered_session_cookie_redirects_to_login() -> None:
+    settings = _settings(app_password_hash=hash_password("geheim", n=2**8))
+    client = TestClient(create_app(settings, FakeStore()), follow_redirects=False)  # type: ignore[arg-type]
+    client.cookies.set("br_session", "gefaelscht")
+    resp = client.get("/")
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/login"
 
 
 def test_login_flow_and_lockout() -> None:

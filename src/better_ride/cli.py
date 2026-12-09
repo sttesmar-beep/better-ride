@@ -8,6 +8,7 @@ import sys
 
 from better_ride.config import load_settings
 from better_ride.db import Store
+from better_ride.db.store import check_connection
 from better_ride.logging_setup import get_logger, setup_logging
 from better_ride.security import hash_password
 
@@ -16,6 +17,13 @@ log = get_logger(__name__)
 
 def _cmd_init_db() -> int:
     settings = load_settings()
+    problem = check_connection(settings.database_url)
+    if problem is not None:
+        log.error(
+            "Datenbank nicht erreichbar (DATABASE_URL, Passwort und laufendes Postgres prüfen): %s",
+            problem,
+        )
+        return 1
     store = Store(settings.database_url)
     store.open()
     try:

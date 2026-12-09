@@ -21,6 +21,7 @@ missing ``rtTime`` means no realtime. Missing fields map to ``None``.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -35,6 +36,12 @@ from better_ride.sources.base import Source, SourceError
 log = get_logger(__name__)
 
 _TIME_FMT = "%H:%M:%S"
+_ACCESS_ID_RE = re.compile(r"(accessId=)[^&\s'\"]+")
+
+
+def redact(text: str) -> str:
+    """Hide the access key in any text that may contain a request URL."""
+    return _ACCESS_ID_RE.sub(r"\1***", text)
 
 
 def _parse_delay_minutes(
@@ -182,13 +189,17 @@ class HapiSource(Source):
             raise SourceError("HAPI source has no watched stop ext ids configured.")
 
         trips: list[Trip] = []
-        try:
-            with httpx.Client(timeout=self._timeout) as client:
-                for ext_id in self._stop_ext_ids:
+        with httpx.Client(timeout=self._timeout) as client:
+            for ext_id in self._stop_ext_ids:
+                try:
                     payload = self._get_board(client, ext_id)
-                    trips.extend(parse_board(payload))
-        except httpx.HTTPError as exc:
-            raise SourceError(f"HAPI request failed: {exc}") from exc
+                except httpx.HTTPStatusError as exc:
+                    # Status + stop only: the URL would contain the access key.
+                    raise SourceError(f"HAPI HTTP {exc.response.status_code} for stop {ext_id}") from None
+                except httpx.HTTPError as exc:
+                    # `from None` drops the chained original, whose text holds the URL.
+                    raise SourceError(f"HAPI request failed for stop {ext_id}: {redact(str(exc))}") from None
+                trips.extend(parse_board(payload))
 
         return FetchResult(
             key=self.key,
