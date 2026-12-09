@@ -218,3 +218,46 @@ def test_row_category_matches_profile_category() -> None:
     assert row_category({**row, "has_vdv": False, "max_delay": None, "min_delay": None}) == (
         RblCategory.WITHOUT_VDV
     )
+
+
+def test_schedule_groups_soll_plus_extra_and_double_delivery() -> None:
+    from better_ride.kpi import DuplicateKind, schedule_groups
+
+    def row(key: str, *, extra: bool = False, line: str = "Bus 1", dep: str = "15:00", day: int = 9) -> dict:
+        return {
+            "service_day": f"2026-12-0{day}", "journey_key": key, "line": line, "first_stop_no": "1",
+            "first_departure": dep, "last_stop_no": "2", "is_extra": extra,
+        }  # fmt: skip
+
+    rows = [
+        row("a#X"),
+        row("b#Y", extra=True),  # Soll + Zusatz
+        row("c#X", dep="16:00"),
+        row("d#Y", dep="16:00"),  # two scheduled deliveries of one run
+        row("e#X", dep="17:00"),  # alone: no group
+        row("f#X", dep="16:00", day=8),  # other day: not with c/d
+        row("g#X", extra=True, dep="18:00"),
+        row("h#Y", extra=True, dep="18:00"),  # two extras: also a double delivery
+    ]
+    groups = schedule_groups(rows)
+    assert [(g.kind, [r["journey_key"] for r in g.rows]) for g in groups] == [
+        (DuplicateKind.SCHEDULED_AND_EXTRA, ["a#X", "b#Y"]),
+        (DuplicateKind.DOUBLE_DELIVERY, ["c#X", "d#Y"]),
+        (DuplicateKind.DOUBLE_DELIVERY, ["g#X", "h#Y"]),
+    ]
+
+
+def test_schedule_groups_ignore_incomplete_keys() -> None:
+    from better_ride.kpi import schedule_groups
+
+    base = {"service_day": "2026-12-09", "line": "Bus 1", "first_stop_no": "1", "first_departure": "15:00",
+            "last_stop_no": "2", "is_extra": False}  # fmt: skip
+    rows = [{**base, "journey_key": "a", "line": " "}, {**base, "journey_key": "b", "line": None}]
+    assert schedule_groups(rows) == []
+
+
+def test_quality_shares() -> None:
+    from better_ride.kpi import quality_shares
+
+    assert quality_shares({"trips": 8, "no_line": 2, "no_fid": 0}) == {"no_line": 0.25, "no_fid": 0.0}
+    assert quality_shares({"trips": 0, "no_line": 0}) == {"no_line": None}

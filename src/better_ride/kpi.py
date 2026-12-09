@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from enum import StrEnum
 from typing import Any
 
@@ -198,6 +199,7 @@ class TripDayProfile:
     count: int = 1
     line: str | None = None  # only filled when grouped by line
     quelle: str | None = None  # only filled when grouped by ITCS/RBL source
+    service_day: date | None = None  # only filled when grouped by service day
 
 
 def profile_from_row(row: Mapping[str, Any]) -> TripDayProfile:
@@ -350,3 +352,50 @@ def rank_always_zero[K: Hashable](
 def row_category(row: Mapping[str, Any]) -> RblCategory:
     """Category of a single ``trip_day`` row (same rule as for the summaries)."""
     return profile_category(profile_from_row(row))
+
+
+# --- stage 4.3: same planned run several times, data quality ---
+
+
+class DuplicateKind(StrEnum):
+    """Why several journeys of one day share a planned run (line, first stop, departure, last stop)."""
+
+    SCHEDULED_AND_EXTRA = "scheduled_and_extra"  # a Soll and a Zusatz trip: "Doppelfahrt" as in the KPI
+    DOUBLE_DELIVERY = "double_delivery"  # only Soll (or only Zusatz) trips: delivered more than once
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduleGroup:
+    kind: DuplicateKind
+    rows: list[Mapping[str, Any]]
+
+
+_SCHEDULE_FIELDS = ("service_day", "line", "first_stop_no", "first_departure", "last_stop_no")
+
+
+def schedule_groups(rows: Iterable[Mapping[str, Any]]) -> list[ScheduleGroup]:
+    """Journey-days sharing one planned run on the same day, two or more per group.
+
+    Same rule as :func:`count_duplicate_trips`: a Soll and a Zusatz trip on one run
+    is a "Doppelfahrt"; several trips of the same kind are a double delivery.
+    Rows with an incomplete run are never grouped. Sorted by day, line, departure;
+    inside a group Soll first, then journey key. Deterministic.
+    """
+    groups: dict[tuple[str, ...], list[Mapping[str, Any]]] = {}
+    for row in rows:
+        key = tuple(str(row.get(f) or "").strip() for f in _SCHEDULE_FIELDS)
+        if all(key):
+            groups.setdefault(key, []).append(row)
+    result = []
+    for key in sorted(k for k, members in groups.items() if len(members) > 1):
+        members = sorted(groups[key], key=lambda r: (bool(r["is_extra"]), str(r["journey_key"])))
+        extras = {bool(r["is_extra"]) for r in members}
+        kind = DuplicateKind.SCHEDULED_AND_EXTRA if extras == {True, False} else DuplicateKind.DOUBLE_DELIVERY
+        result.append(ScheduleGroup(kind, members))
+    return result
+
+
+def quality_shares(counts: Mapping[str, int]) -> dict[str, float | None]:
+    """Share of each data-quality count among ``counts["trips"]`` (``None`` without trips)."""
+    total = counts["trips"]
+    return {name: (n / total if total else None) for name, n in counts.items() if name != "trips"}

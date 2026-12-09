@@ -143,3 +143,12 @@ def test_migration_keeps_newer_row_on_conflict(store: Store) -> None:
     store.init_schema()  # idempotent
     assert store.latest_kpis(NEW_HAPI) == {"visible_trips": 2}
     assert store.latest_kpis(OLD_HAPI) == {}
+
+
+def test_latest_kpi_bucket_per_source(store: Store) -> None:
+    assert store.latest_kpi_bucket(KEY_HRT1) is None
+    store.write_kpis(KEY_HRT1, {Metric.VISIBLE_TRIPS: 1}, observed_at=_at(14, 1))
+    store.write_kpis(KEY_HRT1, {Metric.VISIBLE_TRIPS: 2}, observed_at=_at(15, 44))
+    store.write_kpis(KEY_HRT2, {Metric.VISIBLE_TRIPS: 3}, observed_at=_at(16, 0))
+    assert store.latest_kpi_bucket(KEY_HRT1) == _at(15, 30)
+    assert store.latest_kpi_bucket(KEY_HRT2) == _at(16, 0)

@@ -90,3 +90,8 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); cur
 .mono { font-family: ui-monospace, monospace; font-size: 0.8rem; }
 .nw { white-space: nowrap; }
 .summary { font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0; } .summary b { color: var(--text); }
+tr.group-start td { border-top: 1px solid var(--line); }
+td.trend { position: relative; min-width: 12rem; }
+.trendbar { display: inline-block; height: 0.6rem; border-radius: 3px; background: currentColor; opacity: 0.55; margin-right: 0.5rem; vertical-align: 0.05rem; }
+.trend .r { display: inline; }
+.panel h3 { font-size: 0.9rem; margin: 1.2rem 0 0.4rem; }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from better_ride.kpi import Metric, RblCategory
+from better_ride.kpi import DuplicateKind, Metric, RblCategory
 
 METRIC_LABELS: dict[Metric, str] = {
     Metric.VISIBLE_TRIPS: "Sichtbare Fahrten",
@@ -62,3 +62,18 @@ def format_day(day: date) -> str:
 
 def operator_label(operator: str | None) -> str:
     return operator if operator else NO_OPERATOR_LABEL
+
+
+DUPLICATE_LABELS: dict[DuplicateKind, str] = {
+    DuplicateKind.SCHEDULED_AND_EXTRA: "Soll + Zusatz",
+    DuplicateKind.DOUBLE_DELIVERY: "Doppellieferung",
+}
+
+# Data quality of the day memory: missing fields, in display order.
+QUALITY_LABELS: dict[str, str] = {
+    "no_line": "Ohne Linie",
+    "no_operator": "Ohne Betreiber",
+    "no_fid": "Ohne FID (keine VDV-Kennung)",
+    "vdv_without_source": "VDV ohne ITCS/RBL-Quelle",
+    "no_stops": "Ohne Start- oder Zielhalt",
+}

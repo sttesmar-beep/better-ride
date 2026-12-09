@@ -1,0 +1,59 @@
+{% macro trip_cells(t) -%}
+<td class="mono">{{ t.fid or t.journey_key }}</td>
+<td>{{ ((t.op_full or "").strip() or none) | operator }}</td>
+<td>{{ t.quelle or "–" }}</td>
+<td class="nw"><span class="dot c-{{ t.category }}"></span>{{ category_labels[t.category] }}</td>
+{%- endmacro %}
+{% set n_pair = group_counts["scheduled_and_extra"] %}{% set n_double = group_counts["double_delivery"] %}
+<section class="panel">
+    <h2>Gleiche Fahrt mehrfach &middot; gleicher Tag, Linie, Starthalt, Abfahrt und Zielhalt</h2>
+    <p class="hint"><b>{{ n_pair }} Soll + Zusatz</b> (eine Zusatzfahrt doppelt zu einer Soll-Fahrt, wie die Kennzahl „Doppelfahrten“) &middot;
+    <b>{{ n_double }} Doppellieferung{% if n_double != 1 %}en{% endif %}</b> (dieselbe Fahrt mehrfach als Soll oder mehrfach als Zusatz, z. B. von zwei Lieferanten).</p>
+    <div class="scroll">
+    <table class="grid">
+        <thead><tr><th>Tag</th><th>Linie</th><th>Von</th><th>Nach</th><th>Art</th><th>FID</th><th>Betreiber</th><th>Quelle</th><th>Kategorie</th><th>Zusatz</th></tr></thead>
+        <tbody>
+        {% for kind, rows in groups %}
+            {% for t in rows %}
+            <tr{% if loop.first %} class="group-start"{% endif %}>
+                {% if loop.first %}
+                <td class="nw" rowspan="{{ rows | length }}">{{ t.service_day | day }}</td>
+                <td rowspan="{{ rows | length }}">{{ t.line }}</td>
+                <td rowspan="{{ rows | length }}">{{ t.first_departure }} {{ t.first_stop_name or t.first_stop_no }}</td>
+                <td rowspan="{{ rows | length }}">{{ t.last_arrival or "" }} {{ t.last_stop_name or t.last_stop_no }}</td>
+                <td rowspan="{{ rows | length }}" class="nw">{{ duplicate_labels[kind] }}</td>
+                {% endif %}
+                {{ trip_cells(t) }}
+                <td>{{ "ja" if t.is_extra else "" }}</td>
+            </tr>
+            {% endfor %}
+        {% else %}
+            <tr><td colspan="10" class="empty">Keine Fahrt mehrfach.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</section>
+<section class="panel">
+    <h2>Zusatzfahrten</h2>
+    <p class="hint">{{ extra_count }} Zusatzfahrt{% if extra_count != 1 %}en{% endif %}{% if extra_count > max_rows %}, die ersten {{ max_rows }} angezeigt{% endif %}. „Soll-Partner“ = zur selben Fahrt gibt es auch eine Soll-Fahrt.</p>
+    <div class="scroll">
+    <table class="grid">
+        <thead><tr><th>Tag</th><th>Linie</th><th>Von</th><th>Nach</th><th>FID</th><th>Betreiber</th><th>Quelle</th><th>Kategorie</th><th>Soll-Partner</th></tr></thead>
+        <tbody>
+        {% for t in extras %}
+            <tr>
+                <td class="nw">{{ t.service_day | day }}</td>
+                <td>{{ t.line or "–" }}</td>
+                <td>{{ t.first_departure or "" }} {{ t.first_stop_name or "" }}</td>
+                <td>{{ t.last_arrival or "" }} {{ t.last_stop_name or "" }}</td>
+                {{ trip_cells(t) }}
+                <td>{{ "ja" if t.journey_key in paired else "" }}</td>
+            </tr>
+        {% else %}
+            <tr><td colspan="9" class="empty">Keine Zusatzfahrten.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</section>

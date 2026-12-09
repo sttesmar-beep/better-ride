@@ -2,13 +2,33 @@
 {% block title %}Übersicht &middot; better-ride{% endblock %}
 {% block content %}
 <h1>Live-Übersicht</h1>
-{% if not panels %}
+{% if not panels and not today_panel %}
 <p class="empty">Noch keine Daten. Sobald der Collector einen erfolgreichen Abruf hatte,
 erscheinen hier die Kennzahlen je Kontext und Quelle.</p>
 {% endif %}
+{% if today_panel %}{% set t = today_panel %}
+<section class="panel">
+    <h2>Heute bisher &middot; {{ t.day | day }} &middot; {{ t.key.context }} &middot; {{ t.key.system_id }} &middot; {{ t.key.source }}</h2>
+    {% if t.total.trips %}
+    <div class="kpis">
+        <div class="kpi"><div class="kpi-value">{{ t.total.trips }}</div><div class="kpi-label">Fahrten heute (jede einmal)</div></div>
+        <div class="kpi"><div class="kpi-value">{{ t.total.share(t.complete) | pct }}</div><div class="kpi-label">Vollständige Prognose</div></div>
+        <div class="kpi"><div class="kpi-value">{{ t.total.no_realtime_share | pct }}</div><div class="kpi-label">Keine Echtzeit in der Auskunft</div></div>
+        <div class="kpi"><div class="kpi-value">{{ t.total.extra }}</div><div class="kpi-label">Zusatzfahrten</div></div>
+    </div>
+    {% else %}
+    <p class="empty">Noch keine Fahrten für heute im Tagesgedächtnis.</p>
+    {% endif %}
+    <p class="links">Alle Fahrten, die heute in irgendeinem Abruf vorkamen, aus dem Tagesgedächtnis.
+    {% if t.hidden %}{{ t.hidden }} Fahrten ausgeblendet (Blacklist). {% endif %}<a href="{{ t.link }}">Zur Auswertung</a></p>
+</section>
+{% endif %}
 {% for panel in panels %}
 <section class="panel">
-    <h2>{{ panel.key.context }} &middot; {{ panel.key.system_id }} &middot; {{ panel.key.source }}</h2>
+    <h2>Letzter Abruf (Momentaufnahme) &middot; {{ panel.key.context }} &middot; {{ panel.key.system_id }} &middot; {{ panel.key.source }}</h2>
+    <p class="sub">Zahlen von {{ panel.bucket | clock }} &middot; nur die Fahrten dieses einen Abrufs, nicht der ganze Tag
+    {%- if panel.run %} &middot; letzter Abruf {{ panel.run.observed_at | clock }}
+    {%- if panel.run.ok %} erfolgreich{% else %} <span class="error">fehlgeschlagen: {{ panel.run.error or "ohne Meldung" }}</span>{% endif %}{% endif %}</p>
     <div class="kpis">
         {% for row in panel.rows %}
         <div class="kpi">

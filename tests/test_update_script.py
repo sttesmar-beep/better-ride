@@ -215,3 +215,33 @@ def test_old_logs_are_pruned(env: Env) -> None:
         os.utime(old_log, (1_700_000_000 + i, 1_700_000_000 + i))
     assert env.run(KEEP_LOGS="2").returncode == 0
     assert len(list(env.log_dir.glob("update-*.log"))) == 2
+
+
+def test_hints_when_root_scripts_or_timers_changed(env: Env) -> None:
+    work = env.root / "work"
+    git_env = {k: v for k, v in env.env.items() if k.startswith("GIT_") or k in ("PATH", "HOME")}
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=work, env=git_env, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    (work / "tools").mkdir()
+    (work / "tools" / "backup.sh").write_text("neu\n", encoding="utf-8")
+    (work / "deploy" / "systemd").mkdir(parents=True)
+    (work / "deploy" / "systemd" / "better-ride-backup.timer").write_text("neu\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-q", "-m", "Sicherung")
+    git("push", "-q", "origin", "HEAD:main")
+    new = git("rev-parse", "HEAD")
+    result = env.run(NEW_SHA=new)
+    assert result.returncode == 0, result.stdout
+    assert "better-ride-backup" in result.stdout
+    assert "/usr/local/sbin/better-ride-backup" in result.stdout
+    assert "daemon-reload" in result.stdout
+    assert "/usr/local/sbin/better-ride-update" not in result.stdout  # update.sh unchanged
+
+
+def test_no_install_hint_without_such_changes(env: Env) -> None:
+    result = env.run()
+    assert "HINWEIS" not in result.stdout

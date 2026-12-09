@@ -57,7 +57,7 @@ Die Datei wird nur gelesen. Echte Wochendateien gehören nicht ins Repository.
 
 ## Betrieb
 Update (`better-ride-update`, mit automatischem Rücksprung), Zustand prüfen und Ernstfall: siehe
-[`docs/betrieb.md`](docs/betrieb.md). Sicherung ist noch offen.
+[`docs/betrieb.md`](docs/betrieb.md). Sicherung und Probe-Wiederherstellung: ebenda.
 
 ## Code-Stil
 ruff (Format + Linter) und mypy (strict), Konfiguration in `pyproject.toml`, in der CI erzwungen.

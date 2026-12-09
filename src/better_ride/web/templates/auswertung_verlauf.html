@@ -1,0 +1,38 @@
+{% from "_quality.html" import good, badness %}
+<section class="panel">
+    <h2>Verlauf &middot; die letzten {{ history_days }} Betriebstage, neuester zuerst</h2>
+    <form class="filters" method="get" action="/auswertung">
+        <input type="hidden" name="ansicht" value="verlauf">
+        {% for d in selected %}<input type="hidden" name="tag" value="{{ d.isoformat() }}">{% endfor %}
+        <label>Betreiber
+            <select name="betreiber">
+                <option value="">alle</option>
+                {% for op in operator_options %}<option value="{{ op }}"{% if op == operator_choice %} selected{% endif %}>{{ op }}</option>{% endfor %}
+            </select>
+        </label>
+        <button type="submit">Filtern</button>
+    </form>
+    <p class="hint">Unabhängig von der Tagesauswahl oben. Abdeckung unter 100 % = an dem Tag fehlten Abrufe, die Zahlen sind dann unvollständig.</p>
+    <div class="scroll">
+    <table class="grid">
+        <thead><tr><th>Tag</th><th class="r">Fahrten</th><th>Vollständige Prognose</th><th class="r">VDV ohne Prognose</th><th class="r">Ohne VDV</th><th class="r">Keine Echtzeit</th><th class="r">Immer 0 Min.</th><th class="r">Zusatzfahrten</th><th class="r">Abdeckung</th></tr></thead>
+        <tbody>
+        {% for day, s in history %}{% set share = s.share(complete) %}
+            <tr>
+                <td class="nw">{{ day | day }}</td>
+                <td class="r">{{ s.trips }}</td>
+                <td class="trend"><span class="trendbar q-{{ good(share) }}" style="width: {{ 7 * (share or 0) }}rem"></span><span class="r q-{{ good(share) }}">{{ share | pct }}</span></td>
+                <td class="r q-{{ badness(s.share(vdv_no_pred)) }}">{{ s.share(vdv_no_pred) | pct }}</td>
+                <td class="r q-{{ badness(s.share(no_vdv)) }}">{{ s.share(no_vdv) | pct }}</td>
+                <td class="r q-{{ badness(s.no_realtime_share) }}">{{ s.no_realtime_share | pct }}</td>
+                <td class="r">{{ s.always_zero_share | pct }}</td>
+                <td class="r">{{ s.extra }}</td>
+                <td class="r">{% if coverage.get(day) is none %}–{% else %}{{ coverage[day] | pct }}{% endif %}</td>
+            </tr>
+        {% else %}
+            <tr><td colspan="9" class="empty">Keine Fahrten{% if operator_choice %} für diesen Betreiber{% endif %}.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</section>

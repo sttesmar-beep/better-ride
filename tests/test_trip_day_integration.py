@@ -348,3 +348,77 @@ def test_search_trip_days(store: Store) -> None:
     assert keys(store.search_trip_days(KEY, [DAY], "3#S")) == ["3#S"]  # FID
     assert keys(store.search_trip_days(KEY, [DAY], "", limit=2)) == ["3#S", "1#S"]
     assert store.search_trip_days(KEY, [], "x") == []
+
+
+def test_shared_schedule_rows_only_where_run_repeats(store: Store) -> None:
+    store.upsert_trip_days(
+        KEY,
+        [
+            _rec("1#A", delay=1),
+            _rec("2#B", delay=1, is_extra=True),  # same run as 1#A
+            _rec("3#A", delay=1, first_departure="16:00"),  # alone
+            _rec("4#A", delay=1, line=" ", first_departure="17:00"),
+            _rec("5#B", delay=1, line="", first_departure="17:00"),  # incomplete run: never
+            _rec("6#A", delay=1, day=date(2026, 12, 8)),  # same run, other day
+        ],
+        observed_at=_at(15, 0),
+    )
+    rows = store.trip_days_with_shared_schedule(KEY, [DAY, date(2026, 12, 8)])
+    assert [r["journey_key"] for r in rows] == ["1#A", "2#B"]
+    assert store.trip_days_with_shared_schedule(KEY, []) == []
+
+
+def test_search_extra_only(store: Store) -> None:
+    store.upsert_trip_days(
+        KEY, [_rec("1#A", delay=1), _rec("2#B", delay=None, is_extra=True)], observed_at=_at(15, 0)
+    )
+    assert [r["journey_key"] for r in store.search_trip_days(KEY, [DAY], "", extra_only=True)] == ["2#B"]
+
+
+def test_data_quality_counts_respect_blacklist(store: Store) -> None:
+    store.upsert_trip_days(
+        KEY,
+        [
+            _rec("1#A", delay=1),
+            _rec("2#A", delay=1, line="  ", quelle=None),  # no line, VDV without source
+            _rec("~x", delay=None, has_vdv=False, quelle=None, op_full=None),  # no FID, no operator
+            _rec("3#A", delay=1, first_stop_no=""),  # no first stop
+            _rec("4#A", delay=1, op_full=" Fremd AG ", line=None),  # hidden
+        ],
+        observed_at=_at(15, 0),
+    )
+    rows = store.data_quality(KEY, [DAY], hidden=["Fremd AG"])
+    assert rows == [
+        {"service_day": DAY, "trips": 4, "no_line": 1, "no_operator": 1, "no_fid": 1,
+         "vdv_without_source": 1, "no_stops": 1}
+    ]  # fmt: skip
+    assert store.data_quality(KEY, [DAY], hidden=[])[0]["trips"] == 5
+    assert store.data_quality(KEY, [], hidden=[]) == []
+
+
+def test_fetch_stats_and_errors_per_local_day(store: Store) -> None:
+    store.record_fetch(KEY, observed_at=_at(15, 0), ok=True, row_limit=9000, row_count=10)
+    store.record_fetch(KEY, observed_at=_at(15, 5), ok=True, row_limit=9000, row_count=9000, limit_hit=True)
+    store.record_fetch(KEY, observed_at=_at(15, 10), ok=False, error="ev_report HTTP 503")
+    store.record_fetch(KEY, observed_at=_at(15, 15), ok=False, error="ev_report HTTP 503")
+    store.record_fetch(KEY, observed_at=_at(15, 20), ok=False, error="unexpected 'x' %_")
+    # 23:30 UTC on 9.12. is already 10.12. in Berlin
+    store.record_fetch(KEY, observed_at=_at(23, 30), ok=False, error="spät")
+    store.record_fetch(OTHER, observed_at=_at(15, 0), ok=False, error="andere Quelle")
+    stats = store.fetch_stats(KEY, [DAY, date(2026, 12, 10)])
+    assert stats == {
+        DAY: {"ok": 2, "failed": 3, "limit_hits": 1},
+        date(2026, 12, 10): {"ok": 0, "failed": 1, "limit_hits": 0},
+    }
+    errors = store.fetch_errors(KEY, [DAY])
+    assert [(e["error"], e["n"]) for e in errors] == [("ev_report HTTP 503", 2), ("unexpected 'x' %_", 1)]
+    assert errors[0]["last"] == _at(15, 15)
+
+
+def test_profiles_by_service_day(store: Store) -> None:
+    store.upsert_trip_days(
+        KEY, [_rec("1#A", delay=1), _rec("2#A", delay=1, day=date(2026, 12, 8))], observed_at=_at(15, 0)
+    )
+    profiles = store.trip_day_profiles(KEY, [DAY, date(2026, 12, 8)], by=("service_day",))
+    assert sorted((p.service_day, p.count) for p in profiles) == [(date(2026, 12, 8), 1), (DAY, 1)]
+    assert all(p.line is None for p in profiles)

@@ -1,0 +1,51 @@
+<section class="panel">
+    <h2>Abrufe je Tag</h2>
+    <table class="grid small">
+        <thead><tr><th>Tag</th><th class="r">Erfolgreich</th><th class="r">Fehlgeschlagen</th><th class="r">Zeilenlimit erreicht</th><th class="r">Abdeckung</th></tr></thead>
+        <tbody>
+        {% for d in selected %}{% set st = fetch_stats.get(d, {"ok": 0, "failed": 0, "limit_hits": 0}) %}
+            <tr>
+                <td class="nw">{{ d | day }}</td>
+                <td class="r">{{ st.ok }}</td>
+                <td class="r{% if st.failed %} q-bad{% endif %}">{{ st.failed }}</td>
+                <td class="r{% if st.limit_hits %} q-bad{% endif %}">{{ st.limit_hits }}</td>
+                <td class="r">{% if coverage.get(d) is none %}–{% else %}{{ coverage[d] | pct }}{% endif %}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    <p class="hint">Zeilenlimit erreicht: Der Bericht war abgeschnitten, fehlende Fahrten in diesem Abruf sagen dann nichts aus.</p>
+    {% if fetch_errors %}
+    <h3>Häufigste Fehler</h3>
+    <table class="grid">
+        <thead><tr><th>Fehler</th><th class="r">Anzahl</th><th>zuletzt</th></tr></thead>
+        <tbody>
+        {% for e in fetch_errors %}
+            <tr><td class="mono">{{ e.error or "(ohne Meldung)" }}</td><td class="r">{{ e.n }}</td><td class="nw">{{ e.last | clock }}</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+</section>
+<section class="panel">
+    <h2>Fehlende Angaben je Fahrt</h2>
+    <div class="scroll">
+    <table class="grid">
+        <thead><tr><th>Tag</th><th class="r">Fahrten</th>{% for name, label in quality_labels.items() %}<th class="r">{{ label }}</th>{% endfor %}</tr></thead>
+        <tbody>
+        {% for q in quality %}
+            <tr>
+                <td class="nw">{{ q.day | day }}</td>
+                <td class="r">{{ q.trips }}</td>
+                {% for name in quality_labels %}
+                <td class="r{% if q.counts[name] %} q-mid{% endif %}">{{ q.counts[name] }} &middot; {{ q.shares[name] | pct }}</td>
+                {% endfor %}
+            </tr>
+        {% else %}
+            <tr><td colspan="{{ 2 + quality_labels | length }}" class="empty">Keine Fahrten an den gewählten Tagen.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    <p class="hint">Ohne FID = Fahrt ohne VDV-Kennung (Schlüssel aus dem Fahrplan). VDV ohne Quelle = Ist-Daten vorhanden, aber kein ITCS/RBL genannt.</p>
+</section>

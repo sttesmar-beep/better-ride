@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, date, datetime
 
 from fastapi.testclient import TestClient
 
@@ -28,6 +29,24 @@ class FakeStore:
 
     def history(self, key: SourceKey, metric: Metric, *, since: datetime) -> list[tuple[datetime, int]]:
         return [(datetime(2026, 12, 9, 14, 30, tzinfo=UTC), 3133)]
+
+    def latest_kpi_bucket(self, key: SourceKey) -> datetime | None:
+        return datetime(2026, 12, 9, 14, 30, tzinfo=UTC) if key == self._key else None
+
+    def latest_runs_since(self, since: datetime) -> dict[SourceKey, dict[str, object]]:
+        return {
+            self._key: {
+                "observed_at": datetime(2026, 12, 9, 14, 41, tzinfo=UTC),
+                "ok": False,
+                "error": "HTTP <503>",
+            }
+        }
+
+    def service_days(self, key: SourceKey) -> list[tuple[date, int]]:
+        return []
+
+    def blacklist(self) -> list[dict[str, object]]:
+        return []
 
 
 def _settings(**over: object) -> Settings:
@@ -112,8 +131,6 @@ def test_api_kpis_returns_stored_values() -> None:
 
 # --- stage 4.1: Auswertung page ---
 
-from datetime import date  # noqa: E402
-
 from better_ride.kpi import TripDayProfile  # noqa: E402
 from better_ride.sources.registry import EV_REPORT_KEY  # noqa: E402
 
@@ -163,6 +180,14 @@ class EvalStore(FakeStore):
                 quelle=(quelle if vdv else None) if with_quelle else None,
             )
 
+        if "service_day" in by:  # Verlauf: 12-08 has everything, 12-09 only the good operator
+            per_day = []
+            for d in days:
+                base = self.trip_day_profiles(key, [d])[: 2 if d == date(2026, 12, 9) else None]
+                self.asked.pop()
+                self.grouped.pop()
+                per_day += [replace(b, service_day=d) for b in base]
+            return per_day
         return [
             p("Gute Bus GmbH", 9),
             p("Gute Bus GmbH", 1, pred=False, line="2"),
@@ -172,9 +197,11 @@ class EvalStore(FakeStore):
         ]
 
     def search_trip_days(
-        self, key: SourceKey, days: list[date], text: str, *, limit: int = 50_000
+        self, key: SourceKey, days: list[date], text: str, *, limit: int = 50_000, extra_only: bool = False
     ) -> list[dict[str, object]]:
         self.searched.append(text)
+        if extra_only:
+            return [r for r in self.shared_rows(days) if r["is_extra"]]
 
         def row(i: int, op: str, *, delay: int | None, vdv: bool = True) -> dict[str, object]:
             return {
@@ -187,6 +214,39 @@ class EvalStore(FakeStore):
         rows = [row(1, "Gute Bus GmbH", delay=2), row(2, 'Schlecht & "Co"', delay=None)]
         rows += [row(i, "Viel AG", delay=1) for i in range(10, 620)]
         return rows
+
+    def shared_rows(self, days: list[date]) -> list[dict[str, object]]:
+        def row(key: str, op: str, *, extra: bool, dep: str, delay: int | None) -> dict[str, object]:
+            return {
+                "service_day": days[0], "journey_key": key, "fid": key, "line": "Bus <7>", "op_full": op,
+                "quelle": "Q", "first_stop_no": "1", "first_stop_name": "Start", "first_departure": dep,
+                "last_stop_no": "2", "last_stop_name": "Ziel", "last_arrival": "09:00", "is_extra": extra,
+                "has_vdv": delay is not None, "min_delay": delay, "max_delay": delay, "sightings": 2,
+            }  # fmt: skip
+
+        return [
+            row("s1#A", "Gute Bus GmbH", extra=False, dep="08:00", delay=1),
+            row("z1#B", "", extra=True, dep="08:00", delay=None),  # Soll + Zusatz
+            row("s2#A", "Gute Bus GmbH", extra=False, dep="08:30", delay=0),
+            row("s3#C", 'Schlecht & "Co"', extra=False, dep="08:30", delay=0),  # double delivery
+        ]
+
+    def trip_days_with_shared_schedule(self, key: SourceKey, days: list[date]) -> list[dict[str, object]]:
+        return self.shared_rows(days) if days else []
+
+    def data_quality(self, key: SourceKey, days: list[date], *, hidden: object) -> list[dict[str, object]]:
+        self.quality_hidden = sorted(hidden)  # type: ignore[call-overload]
+        return [
+            {"service_day": d, "trips": 8, "no_line": 2, "no_operator": 0, "no_fid": 1,
+             "vdv_without_source": 0, "no_stops": 0}
+            for d in days
+        ]  # fmt: skip
+
+    def fetch_stats(self, key: SourceKey, days: list[date]) -> dict[date, dict[str, int]]:
+        return {date(2026, 12, 8): {"ok": 280, "failed": 3, "limit_hits": 1}}
+
+    def fetch_errors(self, key: SourceKey, days: list[date], *, limit: int = 10) -> list[dict[str, object]]:
+        return [{"error": "ev_report HTTP <503>", "n": 3, "last": datetime(2026, 12, 8, 9, 5, tzinfo=UTC)}]
 
     def blacklist(self) -> list[dict[str, object]]:
         return [
@@ -402,3 +462,84 @@ def test_sources_view_min_trips_for_source_operator_table() -> None:
     assert "0 von 2 Kombinationen" in _view(store, "quellen", min="11")
     assert "1 von 2 Kombinationen" in _view(store, "quellen", min="kaputt")  # default
     assert 'RBL &lt;B&gt;</td><td class="r">4<' in text.replace("\n", "")  # per-source table unfiltered
+
+
+def test_overview_says_snapshot_with_times_and_last_poll() -> None:
+    app = create_app(_settings(), FakeStore(), today=lambda: date(2026, 12, 9))  # type: ignore[arg-type]
+    text = TestClient(app).get("/").text
+    assert "Letzter Abruf (Momentaufnahme)" in text
+    assert "Zahlen von 15:30" in text  # 14:30 UTC in Berlin
+    assert "letzter Abruf 15:41" in text
+    assert '<span class="error">fehlgeschlagen: HTTP &lt;503&gt;</span>' in text  # escaped
+    assert "Heute bisher" not in text  # this source has no day memory
+    app = create_app(_settings(), FakeStore(), today=lambda: date(2026, 12, 10))  # type: ignore[arg-type]
+    assert "Zahlen von 09.12. 15:30" in TestClient(app).get("/").text  # other day: with date
+
+
+def test_overview_shows_today_so_far_from_day_memory() -> None:
+    store = EvalStore()
+    store.listed['Schlecht & "Co"'] = ""
+    text = _eval_client(store, today=date(2026, 12, 9)).get("/").text
+    assert store.asked == [[date(2026, 12, 9)]]  # today, not the newest complete day
+    assert "Heute bisher" in text and "Mi 09.12.2026" in text
+    assert ">12<" in text  # 16 trips minus 4 hidden
+    assert "75,0 %" in text  # 9 of 12 complete
+    assert "4 Fahrten ausgeblendet" in text
+    assert 'href="/auswertung?tag=2026-12-09"' in text
+
+
+def test_overview_today_without_trips_yet() -> None:
+    store = EvalStore(days=[(date(2026, 12, 8), 21)])
+    text = _eval_client(store, today=date(2026, 12, 9)).get("/").text
+    assert "Heute bisher" in text
+    assert "Noch keine Fahrten für heute" in text
+    assert store.asked == []
+
+
+def test_tabs_of_stage_4_3_exist() -> None:
+    text = _view(EvalStore(), "betreiber")
+    for v, label in (
+        ("zusatz", "Zusatz &amp; doppelt"),
+        ("qualitaet", "Datenqualität"),
+        ("verlauf", "Verlauf"),
+    ):
+        assert f'href="/auswertung?ansicht={v}&amp;tag=2026-12-08"' in text
+        assert label in text
+
+
+def test_extra_and_duplicates_view() -> None:
+    text = _view(EvalStore(), "zusatz")
+    assert "Bus &lt;7&gt;" in text
+    assert "1 Soll + Zusatz" in text and "1 Doppellieferung" in text
+    assert text.index("z1#B") < text.index("s3#C")  # groups sorted by departure
+    assert "1 Zusatzfahrt" in text
+
+
+def test_extra_and_duplicates_view_respects_blacklist() -> None:
+    store = EvalStore()
+    store.listed['Schlecht & "Co"'] = ""
+    text = _view(store, "zusatz")
+    assert "s3#C" not in text
+    assert "0 Doppellieferungen" in text  # s2#A alone is no group any more
+
+
+def test_data_quality_view() -> None:
+    store = EvalStore()
+    store.listed["Fremd AG"] = ""
+    text = _view(store, "qualitaet")
+    assert store.quality_hidden == ["Fremd AG"]
+    assert "25,0 %" in text  # 2 of 8 without line
+    assert "280" in text and "Zeilenlimit" in text
+    assert "ev_report HTTP &lt;503&gt;" in text  # escaped
+
+
+def test_history_view_newest_day_first_with_operator_filter() -> None:
+    store = EvalStore()
+    text = _view(store, "verlauf")
+    assert ("service_day",) in store.grouped
+    assert store.asked[-1] == [date(2026, 12, 9), date(2026, 12, 8)]  # all days, not just the selection
+    assert text.index("Mi 09.12.2026</td>") < text.index("Di 08.12.2026</td>")
+    assert "90,0 %" in text  # 12-09: 9 of 10 complete
+    text = _view(store, "verlauf", betreiber='Schlecht & "Co"')
+    assert "25,0 %" in text  # 12-08: 1 of 4
+    assert "Mi 09.12.2026</td>" not in text  # operator absent that day

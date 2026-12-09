@@ -63,6 +63,7 @@ def _migrations_sql() -> str:
 _PROFILE_GROUPINGS = {
     "line": "NULLIF(btrim(line), '')",
     "quelle": "NULLIF(btrim(quelle), '')",
+    "service_day": "service_day",
 }
 
 # Tables the application needs; created by ``init-db`` (schema.sql).
@@ -188,6 +189,18 @@ class Store:
                 (key.context, key.system_id, key.source),
             ).fetchall()
         return {row["metric"]: row["value"] for row in result}
+
+    def latest_kpi_bucket(self, key: SourceKey) -> datetime | None:
+        """Time bucket of the newest stored KPI values for one source."""
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT max(bucket) AS bucket FROM kpi_snapshot
+                WHERE context = %s AND system_id = %s AND source = %s
+                """,
+                (key.context, key.system_id, key.source),
+            ).fetchone()
+        return row["bucket"] if row else None
 
     def history(self, key: SourceKey, metric: Metric, *, since: datetime) -> list[tuple[datetime, int]]:
         """Ordered (bucket, value) series for one metric since a time."""
@@ -427,7 +440,7 @@ class Store:
             raise ValueError(f"unknown grouping: {sorted(unknown)}")
         if not days:
             return []
-        extra = [name for name in ("line", "quelle") if name in by]
+        extra = [name for name in _PROFILE_GROUPINGS if name in by]
         columns = "".join(f", {_PROFILE_GROUPINGS[name]} AS {name}" for name in extra)
         positions = ", ".join(str(i) for i in range(1, 8 + len(extra)))
         sql = f"""
@@ -461,12 +474,19 @@ class Store:
                 count=r["n"],
                 line=r.get("line"),
                 quelle=r.get("quelle"),
+                service_day=r.get("service_day"),
             )
             for r in result
         ]
 
     def search_trip_days(
-        self, key: SourceKey, days: Sequence[date], text: str, *, limit: int = 50_000
+        self,
+        key: SourceKey,
+        days: Sequence[date],
+        text: str,
+        *,
+        limit: int = 50_000,
+        extra_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Journey-days whose line, operator, FID, source or stop names contain ``text``.
 
@@ -484,11 +504,113 @@ class Store:
                   AND service_day = ANY(%s)
                   AND concat_ws(' ', line, op_full, fid, quelle, first_stop_name, last_stop_name)
                       ILIKE %s
+                  AND (is_extra OR NOT %s)
                 ORDER BY service_day, btrim(op_full) NULLS LAST, btrim(line) NULLS LAST,
                          first_departure, journey_key
                 LIMIT %s
                 """,
-                (key.context, key.system_id, key.source, list(days), pattern, limit),
+                (key.context, key.system_id, key.source, list(days), pattern, extra_only, limit),
+            ).fetchall()
+        return [dict(row) for row in result]
+
+    # --- stage 4.3: same planned run, data quality ---
+
+    def trip_days_with_shared_schedule(self, key: SourceKey, days: Sequence[date]) -> list[dict[str, Any]]:
+        """Journey-days whose planned run (line, first stop, departure, last stop) occurs
+        more than once on their day. Grouping rules are applied in ``kpi.schedule_groups``."""
+        if not days:
+            return []
+        with self._pool.connection() as conn:
+            result = conn.execute(
+                """
+                SELECT * FROM (
+                    SELECT t.*, count(*) OVER (
+                        PARTITION BY service_day, btrim(line), btrim(first_stop_no),
+                                     btrim(first_departure), btrim(last_stop_no)
+                    ) AS same_run
+                    FROM trip_day t
+                    WHERE context = %s AND system_id = %s AND source = %s
+                      AND service_day = ANY(%s)
+                      AND btrim(line) <> '' AND btrim(first_stop_no) <> ''
+                      AND btrim(first_departure) <> '' AND btrim(last_stop_no) <> ''
+                ) s
+                WHERE same_run > 1
+                ORDER BY service_day, btrim(line), btrim(first_departure), btrim(first_stop_no),
+                         btrim(last_stop_no), journey_key
+                """,
+                (key.context, key.system_id, key.source, list(days)),
+            ).fetchall()
+        return [dict(row) for row in result]
+
+    def data_quality(
+        self, key: SourceKey, days: Sequence[date], *, hidden: Collection[str]
+    ) -> list[dict[str, Any]]:
+        """Per day: journeys and how many lack line, operator, FID, source (with VDV) or stops.
+        Hidden (blacklisted) operators are left out. Raw counts; shares in ``kpi``."""
+        if not days:
+            return []
+        with self._pool.connection() as conn:
+            result = conn.execute(
+                """
+                SELECT service_day,
+                       count(*) AS trips,
+                       count(*) FILTER (WHERE COALESCE(btrim(line), '') = '') AS no_line,
+                       count(*) FILTER (WHERE COALESCE(btrim(op_full), '') = '') AS no_operator,
+                       count(*) FILTER (WHERE COALESCE(btrim(fid), '') = '') AS no_fid,
+                       count(*) FILTER (WHERE has_vdv AND COALESCE(btrim(quelle), '') = '')
+                           AS vdv_without_source,
+                       count(*) FILTER (WHERE COALESCE(btrim(first_stop_no), '') = ''
+                                           OR COALESCE(btrim(last_stop_no), '') = '') AS no_stops
+                FROM trip_day
+                WHERE context = %s AND system_id = %s AND source = %s
+                  AND service_day = ANY(%s)
+                  AND NOT (COALESCE(btrim(op_full), '') = ANY(%s))
+                GROUP BY service_day
+                ORDER BY service_day
+                """,
+                (key.context, key.system_id, key.source, list(days), list(hidden)),
+            ).fetchall()
+        return [dict(row) for row in result]
+
+    def fetch_stats(self, key: SourceKey, days: Sequence[date]) -> dict[date, dict[str, int]]:
+        """Polls per local day (Europe/Berlin): successful, failed, row limit reached."""
+        if not days:
+            return {}
+        with self._pool.connection() as conn:
+            result = conn.execute(
+                """
+                SELECT (observed_at AT TIME ZONE 'Europe/Berlin')::date AS day,
+                       count(*) FILTER (WHERE ok) AS ok,
+                       count(*) FILTER (WHERE NOT ok) AS failed,
+                       count(*) FILTER (WHERE limit_hit) AS limit_hits
+                FROM fetch_run
+                WHERE context = %s AND system_id = %s AND source = %s
+                  AND (observed_at AT TIME ZONE 'Europe/Berlin')::date = ANY(%s)
+                GROUP BY 1
+                ORDER BY 1
+                """,
+                (key.context, key.system_id, key.source, list(days)),
+            ).fetchall()
+        return {
+            r["day"]: {"ok": r["ok"], "failed": r["failed"], "limit_hits": r["limit_hits"]} for r in result
+        }
+
+    def fetch_errors(self, key: SourceKey, days: Sequence[date], *, limit: int = 10) -> list[dict[str, Any]]:
+        """Most frequent error texts of failed polls on the given local days."""
+        if not days:
+            return []
+        with self._pool.connection() as conn:
+            result = conn.execute(
+                """
+                SELECT COALESCE(error, '') AS error, count(*) AS n, max(observed_at) AS last
+                FROM fetch_run
+                WHERE context = %s AND system_id = %s AND source = %s AND NOT ok
+                  AND (observed_at AT TIME ZONE 'Europe/Berlin')::date = ANY(%s)
+                GROUP BY 1
+                ORDER BY n DESC, error
+                LIMIT %s
+                """,
+                (key.context, key.system_id, key.source, list(days), limit),
             ).fetchall()
         return [dict(row) for row in result]
 

@@ -22,19 +22,30 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from better_ride.config import Settings, load_settings
 from better_ride.db import Store
 from better_ride.kpi import (
+    DuplicateKind,
     Metric,
     RblCategory,
     TripDayProfile,
     exclude_operators,
     profile_from_row,
+    quality_shares,
     rank_always_zero,
     row_category,
+    schedule_groups,
     summarize,
     summarize_by,
     summarize_by_operator,
     with_vdv_only,
 )
-from better_ride.labels import CATEGORY_LABELS, format_day, format_pct, label_for, operator_label
+from better_ride.labels import (
+    CATEGORY_LABELS,
+    DUPLICATE_LABELS,
+    QUALITY_LABELS,
+    format_day,
+    format_pct,
+    label_for,
+    operator_label,
+)
 from better_ride.logging_setup import get_logger, setup_logging
 from better_ride.model import SourceKey
 from better_ride.security import verify_password
@@ -70,7 +81,11 @@ VIEWS: dict[str, str] = {
     "quellen": "ITCS/RBL-Quellen",
     "fahrten": "Einzelfahrten",
     "null": "Immer 0 Min.",
+    "zusatz": "Zusatz & doppelt",
+    "qualitaet": "Datenqualität",
+    "verlauf": "Verlauf",
 }
+HISTORY_DAYS = 31  # Verlauf: newest service days shown
 MAX_TRIP_ROWS = 500  # Einzelfahrten: at most this many rows on the page
 MAX_OPERATOR_LENGTH = 300
 DEFAULT_MIN_TRIPS = 10  # Linien: hide lines with fewer journeys
@@ -212,17 +227,28 @@ def create_app(
         response.delete_cookie(_SESSION_COOKIE)
         return response
 
+    def local_clock(moment: datetime | None) -> str:
+        """``15:30`` today, ``09.12. 15:30`` on another day (Berlin time)."""
+        if moment is None:
+            return "unbekannt"
+        local = moment.astimezone(_LOCAL_TZ)
+        return local.strftime("%H:%M" if local.date() == today() else "%d.%m. %H:%M")
+
+    templates.env.filters["clock"] = local_clock
+
     @app.get("/", response_class=HTMLResponse)
     def dashboard(
         request: Request, _: None = Depends(require_login_page), db: Store = Depends(get_store)
     ) -> HTMLResponse:
-        sources = db.known_sources()
+        runs = db.latest_runs_since(datetime.now(UTC) - timedelta(days=2))
         panels = []
-        for key in sources:
+        for key in db.known_sources():
             latest = db.latest_kpis(key)
             panels.append(
                 {
                     "key": key,
+                    "bucket": db.latest_kpi_bucket(key),
+                    "run": runs.get(key),
                     "rows": [
                         {"metric": m, "label": label_for(m), "value": latest.get(str(m))}
                         for m in Metric
@@ -230,9 +256,23 @@ def create_app(
                     ],
                 }
             )
-        return templates.TemplateResponse(
-            request, "dashboard.html", {"panels": panels, "now": datetime.now(UTC)}
-        )
+        context: dict[str, Any] = {"panels": panels, "today_panel": None, "now": datetime.now(UTC)}
+        if db.service_days(EV_REPORT_KEY):
+            day = today()
+            known = {d for d, _ in db.service_days(EV_REPORT_KEY)}
+            hidden_ops = {row["operator"] for row in db.blacklist()}
+            profiles, hidden = exclude_operators(
+                db.trip_day_profiles(EV_REPORT_KEY, [day]) if day in known else [], hidden_ops
+            )
+            context["today_panel"] = {
+                "key": EV_REPORT_KEY,
+                "day": day,
+                "total": summarize(profiles),
+                "hidden": hidden,
+                "link": "/auswertung?" + urlencode([("tag", day.isoformat())]),
+                "complete": RblCategory.BOTH_VALUES,
+            }
+        return templates.TemplateResponse(request, "dashboard.html", context)
 
     def selected_days(db: Store, tag: list[str]) -> tuple[list[tuple[date, int]], list[date]]:
         available = db.service_days(EV_REPORT_KEY)
@@ -325,6 +365,67 @@ def create_app(
                 "zero_operators": rank_always_zero(
                     summarize_by(profiles, lambda p: p.operator), min_basis=min_basis
                 ),
+            }
+        elif view == "zusatz":
+
+            def visible(row: dict[str, Any]) -> bool:
+                return profile_from_row(row).operator not in hidden_ops
+
+            groups = schedule_groups(
+                r for r in db.trip_days_with_shared_schedule(key, selected) if visible(r)
+            )
+            extras = [
+                {**r, "category": row_category(r)}
+                for r in (db.search_trip_days(key, selected, "", extra_only=True) if selected else [])
+                if visible(r)
+            ]
+            context |= {
+                "groups": [(g.kind, [{**r, "category": row_category(r)} for r in g.rows]) for g in groups],
+                "group_counts": {kind: sum(g.kind == kind for g in groups) for kind in DuplicateKind},
+                "duplicate_labels": DUPLICATE_LABELS,
+                "paired": {
+                    r["journey_key"]
+                    for g in groups
+                    if g.kind == DuplicateKind.SCHEDULED_AND_EXTRA
+                    for r in g.rows
+                },
+                "extras": extras[:MAX_TRIP_ROWS],
+                "extra_count": len(extras),
+                "max_rows": MAX_TRIP_ROWS,
+            }
+        elif view == "qualitaet":
+            quality = db.data_quality(key, selected, hidden=sorted(hidden_ops))
+            context |= {
+                "quality": [
+                    {
+                        "day": q["service_day"],
+                        "trips": q["trips"],
+                        "counts": q,
+                        "shares": quality_shares({k: v for k, v in q.items() if k != "service_day"}),
+                    }
+                    for q in quality
+                ],
+                "quality_labels": QUALITY_LABELS,
+                "fetch_stats": db.fetch_stats(key, selected),
+                "fetch_errors": db.fetch_errors(key, selected),
+                "coverage": coverage,
+            }
+        elif view == "verlauf":
+            history_days = [d for d, _ in available][:HISTORY_DAYS]
+            profiles = _visible(db, history_days, ("service_day",), hidden_ops)
+            options = sorted({p.operator for p in profiles if p.operator})
+            if betreiber:
+                profiles = [p for p in profiles if p.operator == betreiber]
+            context |= {
+                "history": sorted(
+                    summarize_by(profiles, lambda p: p.service_day),
+                    key=lambda r: r[0] or date.min,
+                    reverse=True,
+                ),
+                "history_days": len(history_days),
+                "coverage": coverage,
+                "operator_choice": betreiber,
+                "operator_options": options,
             }
         else:  # fahrten
             wanted = RblCategory(kat) if kat in {str(c) for c in RblCategory} else None

@@ -135,9 +135,16 @@ $APP_RUN "$PYTHON" -m better_ride selfcheck --since "$RESTART_AT" --wait "$CHECK
     || rollback "Prüfung mit echten Daten fehlgeschlagen"
 
 say "Fertig: $OLD -> $NEW. Protokoll: $LOG"
-if ! git_app diff --quiet "$OLD" "$NEW" -- tools/update.sh; then
-    say "HINWEIS: Das Update-Skript selbst hat sich geändert. Neu installieren mit:"
-    say "  install -o root -g root -m 755 $APP_DIR/tools/update.sh /usr/local/sbin/better-ride-update"
+# Root-Skripte und Zeitpläne sind Kopien außerhalb des Programmordners: bei Änderung melden.
+for pair in update.sh:better-ride-update backup.sh:better-ride-backup restore-check.sh:better-ride-restore-check; do
+    if ! git_app diff --quiet "$OLD" "$NEW" -- "tools/${pair%%:*}"; then
+        say "HINWEIS: tools/${pair%%:*} hat sich geändert. Neu installieren mit:"
+        say "  install -o root -g root -m 755 $APP_DIR/tools/${pair%%:*} /usr/local/sbin/${pair##*:}"
+    fi
+done
+if ! git_app diff --quiet "$OLD" "$NEW" -- deploy/systemd; then
+    say "HINWEIS: Zeitpläne in deploy/systemd haben sich geändert. Neu installieren mit:"
+    say "  install -o root -g root -m 644 $APP_DIR/deploy/systemd/better-ride-backup.* $APP_DIR/deploy/systemd/better-ride-restore-check.* /etc/systemd/system/ && systemctl daemon-reload"
 fi
 prune_logs
 exit 0
