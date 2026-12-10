@@ -17,7 +17,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "ruff>=0.9,<1.0",
-    "mypy>=1.15,<2.0",
+    "mypy>=1.15,<3.0",
     "pytest>=8.3,<9.0",
 ]
 
