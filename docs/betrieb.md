@@ -159,6 +159,13 @@ Datenbank und ist damit in der täglichen Sicherung; vor einem größeren Import
 Rücksprung auf einen Stand vor der Regelliste: die alte Version kennt nur die (jetzt leere) Betreiberliste, dort
 ist dann nichts ausgeblendet. Mit dem nächsten Update auf den aktuellen Stand wirken die Regeln wieder.
 
+## Wochendatei für rbl-auswertung
+Download im Browser: Auswertung → „Wochendatei“ (`/auswertung/wochendatei`). Auf dem Server als Datei, z. B. für KW 50:
+```bash
+systemd-run --uid=better-ride --gid=better-ride -p EnvironmentFile=/etc/better-ride.env --wait --pipe /opt/better-ride/app/.venv/bin/python -m better_ride export-week --woche 2026-W50 --datei /tmp/aggregiert_2026-kw50_infoev.csv
+```
+Alle Fahrten der Woche, ohne Blacklist. Eine Woche vollständig erst nach Sonntag; „unvollständig“ zeigt die Seite an.
+
 ## Ernstfall
 ### Update-Rücksprung fehlgeschlagen (Exit-Code 2)
 1. Protokoll ansehen (neueste Datei):

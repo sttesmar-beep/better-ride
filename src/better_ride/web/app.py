@@ -64,6 +64,7 @@ from better_ride.logging_setup import get_logger, setup_logging
 from better_ride.model import SourceKey
 from better_ride.security import verify_password
 from better_ride.sources.registry import EV_REPORT_INTERVAL_SECONDS, EV_REPORT_KEY
+from better_ride.weekly_file import csv_lines, file_name, iso_week, week_days
 
 log = get_logger(__name__)
 
@@ -714,6 +715,58 @@ def create_app(
             sum(e.excluded for e in result.entries),
         )
         return RedirectResponse(url="/auswertung/blacklist", status_code=303)
+
+    # --- weekly file in the format of rbl-auswertung ---
+
+    @app.get("/auswertung/wochendatei", response_class=HTMLResponse)
+    def weekly_page(
+        request: Request, _: None = Depends(require_login_page), db: Store = Depends(get_store)
+    ) -> HTMLResponse:
+        available = db.service_days(EV_REPORT_KEY)
+        coverage = db.poll_coverage(
+            EV_REPORT_KEY, [d for d, _ in available], interval_seconds=EV_REPORT_INTERVAL_SECONDS
+        )
+        current = iso_week(today())
+        weeks: dict[str, dict[str, Any]] = {}
+        for day, trips in available:
+            week = weeks.setdefault(iso_week(day), {"days": [], "trips": 0, "coverage": []})
+            week["days"].append(day)
+            week["trips"] += trips
+            if day in coverage:
+                week["coverage"].append(coverage[day])
+        rows = [
+            {
+                "week": week,
+                "monday": week_days(week)[0],
+                "sunday": week_days(week)[-1],
+                "days": len(info["days"]),
+                "trips": info["trips"],
+                "coverage": sum(info["coverage"]) / 7 if info["coverage"] else None,
+                "complete": len(info["days"]) == 7 and week != current,
+                "file": file_name(week),
+            }
+            for week, info in sorted(weeks.items(), reverse=True)
+        ]
+        context = {"weeks": rows, "now": datetime.now(UTC)}
+        return templates.TemplateResponse(request, "wochendatei.html", context)
+
+    @app.get("/export/woche.csv")
+    def weekly_export(
+        woche: str = "", _: None = Depends(require_login), db: Store = Depends(get_store)
+    ) -> StreamingResponse:
+        """All journeys of one ISO week (Monday to Sunday), as rbl-auswertung reads them."""
+        try:
+            days = week_days(woche)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400, detail="Woche bitte als JJJJ-Www angeben, z. B. 2026-W47."
+            ) from exc
+        log.info("weekly file export %s", iso_week(days[0]))
+        return StreamingResponse(
+            csv_lines(db.iter_trip_days(EV_REPORT_KEY, days)),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{file_name(woche)}"'},
+        )
 
     @app.get("/api/kpis")
     def api_kpis(

@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Wochendatei &middot; better-ride{% endblock %}
+{% block content %}
+<h1>Wochendatei für rbl-auswertung</h1>
+<p class="sub">Alle Fahrten einer Woche (Montag bis Sonntag) aus dem Tagesgedächtnis, im Format der Wochendateien („aggregiert_JJJJ-kwWW_infoev.csv“), ohne Blacklist: rbl-auswertung wendet seine eigene an. <a href="/auswertung">Zurück zur Auswertung</a></p>
+
+<section class="panel">
+    <h2>Wochen mit Daten</h2>
+    <table class="grid">
+        <thead><tr><th>Woche</th><th>Zeitraum</th><th class="r">Tage mit Daten</th><th class="r">Fahrten</th><th class="r">Abdeckung</th><th></th><th></th></tr></thead>
+        <tbody>
+        {% for w in weeks %}
+            <tr>
+                <td class="nw">{{ w.week }}</td>
+                <td class="nw">{{ w.monday | day }} – {{ w.sunday | day }}</td>
+                <td class="r">{{ w.days }} von 7</td>
+                <td class="r">{{ w.trips }}</td>
+                <td class="r">{{ w.coverage | pct }}</td>
+                <td>{% if not w.complete %}<span class="muted">unvollständig</span>{% endif %}</td>
+                <td><a class="act" href="/export/woche.csv?woche={{ w.week }}" download="{{ w.file }}">{{ w.file }}</a></td>
+            </tr>
+        {% else %}
+            <tr><td colspan="7" class="empty">Noch kein Tagesgedächtnis.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    <p class="hint">Abdeckung = erfolgreiche Abrufe der Woche / erwartete (alle 5 Minuten, 7 Tage). Unterschiede zur Original-Datei: eine Zeile je Fahrt und Tag (das Original teilt eine Fahrt, wenn sich Linienname oder Endhalt im Tagesverlauf ändern); „Anzahl_Vorkommen“ zählt unsere Abrufe, Lücken machen sie kleiner; fdepdate, larrdate und op_long gibt es erst ab dem 10.12.2026.</p>
+</section>
+{% endblock %}

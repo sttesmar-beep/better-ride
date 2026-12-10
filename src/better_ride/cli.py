@@ -104,6 +104,40 @@ def _cmd_compare_week(path: str, key: SourceKey) -> int:
     return 0
 
 
+def _cmd_export_week(week: str, path: str | None, key: SourceKey) -> int:
+    """Wochendatei im Format der RBL-Auswertung schreiben (alle Fahrten, ohne Blacklist)."""
+    import os
+    import tempfile
+
+    from better_ride.weekly_file import csv_lines, file_name, week_days
+
+    try:
+        days = week_days(week)
+    except ValueError as exc:
+        log.error("%s", exc)
+        return 1
+    target = Path(path or file_name(week))
+    settings = load_settings()
+    store = Store(settings.database_url)
+    store.open()
+    lines = 0
+    try:
+        handle, tmp = tempfile.mkstemp(dir=target.parent, prefix=".wochendatei-", suffix=".tmp")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8", newline="") as out:
+                for chunk in csv_lines(store.iter_trip_days(key, days)):
+                    out.write(chunk)
+                    lines += chunk.count("\n")
+            Path(tmp).replace(target)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+    finally:
+        store.close()
+    log.info("Wochendatei %s geschrieben: %d Fahrten (%s bis %s)", target, lines - 1, days[0], days[-1])
+    return 0
+
+
 def _cmd_selfcheck(since_epoch: int, wait_seconds: float) -> int:
     """Prüfung mit echten Daten nach einem Update (0 = ok, 1 = Fehler)."""
     from datetime import UTC, datetime
@@ -150,6 +184,12 @@ def main(argv: list[str] | None = None) -> int:
     compare.add_argument("--context", default="hrt1")
     compare.add_argument("--system-id", default="hrt2")
     compare.add_argument("--source", default="ev_report")
+    export = sub.add_parser("export-week", help="Wochendatei im Format der RBL-Auswertung schreiben")
+    export.add_argument("--woche", required=True, help="ISO-Woche, z. B. 2026-W47")
+    export.add_argument("--datei", help="Zieldatei (Standard: aggregiert_JJJJ-kwWW_infoev.csv)")
+    export.add_argument("--context", default="hrt1")
+    export.add_argument("--system-id", default="hrt2")
+    export.add_argument("--source", default="ev_report")
 
     args = parser.parse_args(argv)
     if args.command == "init-db":
@@ -164,6 +204,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_selfcheck(args.since, args.wait)
     if args.command == "compare-week":
         return _cmd_compare_week(args.path, SourceKey(args.context, args.system_id, args.source))
+    if args.command == "export-week":
+        return _cmd_export_week(args.woche, args.datei, SourceKey(args.context, args.system_id, args.source))
     return 2
 
 

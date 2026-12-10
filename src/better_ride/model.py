@@ -105,6 +105,10 @@ class TripDayRecord:
     has_vdv: bool
     min_delay: int | None
     max_delay: int | None
+    # Kept for the weekly file (decision 2026-12-10); raw text as delivered, e.g. "10.12.26".
+    first_departure_date: str | None = None
+    last_arrival_date: str | None = None
+    op_long: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

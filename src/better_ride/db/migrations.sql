@@ -28,3 +28,8 @@ SELECT operator, '', FALSE, NULL, comment,
 FROM moved
 WHERE btrim(operator) <> ''
 ON CONFLICT (operator, line_pattern) DO NOTHING;
+
+-- 2026-12-10: fields for the weekly file (fdepdate, larrdate, op_long). Older days stay empty.
+ALTER TABLE trip_day ADD COLUMN IF NOT EXISTS first_departure_date TEXT;
+ALTER TABLE trip_day ADD COLUMN IF NOT EXISTS last_arrival_date TEXT;
+ALTER TABLE trip_day ADD COLUMN IF NOT EXISTS op_long TEXT;

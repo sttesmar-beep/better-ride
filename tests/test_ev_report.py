@@ -225,6 +225,19 @@ def test_day_record_fields(text: str) -> None:
     assert (r1.min_delay, r1.max_delay, r1.has_vdv, r1.is_extra) == (0, 0, True, False)
 
 
+def test_day_record_keeps_dates_and_long_operator_for_the_weekly_file(text: str) -> None:
+    records = {r.fid: r for r in parse_report(text).day_records}
+    r1 = records["1001#SRC1"]
+    assert (r1.first_departure_date, r1.last_arrival_date, r1.op_long) == (
+        "09.12.26",
+        "09.12.26",
+        "Testbetrieb GmbH",
+    )
+    assert records["1012#SRC1"].first_departure_date == "10.12.26"  # after midnight, opdate stays 09.12.
+    assert records["1012#SRC1"].service_day == date(2026, 12, 9)
+    assert records["1007#SRC1"].op_long is None  # Zusatz without operator data
+
+
 def test_day_record_merges_same_fid_min_max(text: str) -> None:
     (g,) = [r for r in parse_report(text).day_records if r.fid == "1009#SRC1"]
     assert (g.min_delay, g.max_delay) == (5, 9)

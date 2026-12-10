@@ -11,7 +11,8 @@
 {% else %}
 <nav class="tabs">
 {% for v, label in views.items() %}<a href="/auswertung?ansicht={{ v }}&amp;{{ day_qs }}"{% if v == view %} class="on" aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
-<a class="aside" href="/auswertung/blacklist?{{ day_qs }}">Blacklist{% if rule_count or source_count %} ({{ rule_count + source_count }}){% endif %}</a>
+<a class="aside" href="/auswertung/wochendatei">Wochendatei</a>
+<a class="aside2" href="/auswertung/blacklist?{{ day_qs }}">Blacklist{% if rule_count or source_count %} ({{ rule_count + source_count }}){% endif %}</a>
 </nav>
 <form class="panel days" method="get" action="/auswertung">
     <h2>Betriebstage</h2>

@@ -959,3 +959,57 @@ def test_source_export_is_rbl_format_and_reimports_unchanged() -> None:
         == 303
     )
     assert store.sources == before
+
+
+# --- weekly file (format of rbl-auswertung) ---
+
+
+def _weekly_rows(store: EvalStore) -> None:
+    def iter_trip_days(key: SourceKey, days: list[date], *, chunk: int = 5000) -> object:
+        store.exported = list(days)
+        yield {"service_day": date(2026, 12, 8), "journey_key": "1#T", "fid": "1#T", "line": "Bus <1>",
+               "op_full": 'Schlecht & "Co"', "first_departure": "6:37", "has_vdv": True,
+               "min_delay": 0, "max_delay": 3, "sightings": 7}  # fmt: skip
+        yield {"service_day": date(2026, 12, 9), "journey_key": "~x", "fid": None, "has_vdv": False,
+               "min_delay": None, "max_delay": None, "sightings": 1}  # fmt: skip
+
+    store.iter_trip_days = iter_trip_days  # type: ignore[attr-defined]
+
+
+def test_weekly_page_lists_weeks_with_data() -> None:
+    store = EvalStore()
+    text = _eval_client(store, today=date(2026, 12, 9)).get("/auswertung/wochendatei").text
+    assert "2026-W50" in text and "Mo 07.12.2026" in text and "So 13.12.2026" in text
+    assert "2 von 7" in text and ">30<" in text  # 9 + 21 journeys
+    assert "unvollständig" in text  # current week, only two days
+    assert 'href="/export/woche.csv?woche=2026-W50"' in text and "aggregiert_2026-kw50_infoev.csv" in text
+    assert 'href="/auswertung/wochendatei"' in _view(store, "betreiber")
+    assert "Noch kein Tagesgedächtnis" in _eval_client(EvalStore(days=[])).get("/auswertung/wochendatei").text
+
+
+def test_weekly_export_streams_the_whole_week_in_file_format() -> None:
+    store = EvalStore()
+    _weekly_rows(store)
+    store.add_rule('Schlecht & "Co"')  # not applied: rbl-auswertung uses its own blacklist
+    resp = _eval_client(store).get("/export/woche.csv", params={"woche": "2026-W50"})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/csv")
+    assert 'filename="aggregiert_2026-kw50_infoev.csv"' in resp.headers["content-disposition"]
+    assert store.exported == [date(2026, 12, 7 + i) for i in range(7)]  # type: ignore[attr-defined]
+    lines = resp.text.split("\n")
+    assert lines[0].startswith('"name";"opdate";"fstopno";"fdep";"fdepdate"')
+    assert lines[1].startswith('"Bus <1>";"08.12.26";"";"6:37";')
+    assert '"Schlecht & ""Co"""' in lines[1] and lines[1].endswith('"0";"3";"0"')
+    assert lines[2].endswith('"";"";"1"') and len(lines) == 4 and lines[3] == ""
+
+
+def test_weekly_export_refuses_bad_week_and_needs_login() -> None:
+    store = EvalStore()
+    _weekly_rows(store)
+    client = _eval_client(store)
+    for bad in ("", "2026-W54", "2026-50", "x"):
+        assert client.get("/export/woche.csv", params={"woche": bad}).status_code == 400, bad
+    settings = _settings(app_password_hash=hash_password("geheim", n=2**8))
+    locked = TestClient(create_app(settings, store), follow_redirects=False)  # type: ignore[arg-type]
+    assert locked.get("/export/woche.csv", params={"woche": "2026-W50"}).status_code == 401
+    assert locked.get("/auswertung/wochendatei").status_code == 303

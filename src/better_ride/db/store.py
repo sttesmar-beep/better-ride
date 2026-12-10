@@ -6,7 +6,7 @@ Every statement is parameterized. The schema is applied idempotently from
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from importlib import resources
 from typing import Any
@@ -307,6 +307,9 @@ class Store:
                 1 if r.max_delay is not None else 0,
                 observed_at,
                 observed_at,
+                r.first_departure_date,
+                r.last_arrival_date,
+                r.op_long,
             )
             for r in records
         ]
@@ -318,9 +321,9 @@ class Store:
                      quelle, info_ev, op_short, op_full, first_stop_no, first_stop_name,
                      first_departure, last_stop_no, last_stop_name, last_arrival, is_extra,
                      has_vdv, min_delay, max_delay, sightings, sightings_with_delay,
-                     first_seen, last_seen)
+                     first_seen, last_seen, first_departure_date, last_arrival_date, op_long)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s, 1, %s, %s, %s)
+                        %s, %s, %s, %s, 1, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (context, system_id, source, service_day, journey_key)
                 DO UPDATE SET
                     fid = EXCLUDED.fid,
@@ -336,6 +339,9 @@ class Store:
                     last_stop_no = EXCLUDED.last_stop_no,
                     last_stop_name = EXCLUDED.last_stop_name,
                     last_arrival = EXCLUDED.last_arrival,
+                    first_departure_date = EXCLUDED.first_departure_date,
+                    last_arrival_date = EXCLUDED.last_arrival_date,
+                    op_long = EXCLUDED.op_long,
                     is_extra = EXCLUDED.is_extra,
                     has_vdv = t.has_vdv OR EXCLUDED.has_vdv,
                     min_delay = LEAST(t.min_delay, EXCLUDED.min_delay),
@@ -411,6 +417,31 @@ class Store:
                 (key.context, key.system_id, key.source, list(days)),
             ).fetchall()
         return [dict(row) for row in result]
+
+    def iter_trip_days(
+        self, key: SourceKey, days: Sequence[date], *, chunk: int = 5000
+    ) -> Iterator[dict[str, Any]]:
+        """Like :meth:`trip_days`, but read in chunks (server-side cursor), for a week of
+        several hundred thousand rows. All journeys, no blacklist. Sorted by day, journey key."""
+        if not days:
+            return
+        with (
+            self._pool.connection() as conn,
+            conn.transaction(),
+            conn.cursor(name="iter_trip_days") as cur,
+        ):
+            cur.itersize = chunk
+            cur.execute(
+                """
+                SELECT * FROM trip_day
+                WHERE context = %s AND system_id = %s AND source = %s
+                  AND service_day = ANY(%s)
+                ORDER BY service_day, journey_key
+                """,
+                (key.context, key.system_id, key.source, list(days)),
+            )
+            for row in cur:
+                yield dict(row)
 
     def poll_coverage(
         self, key: SourceKey, days: Sequence[date], *, interval_seconds: float

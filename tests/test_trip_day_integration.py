@@ -11,6 +11,7 @@ import random
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import pytest
 
@@ -410,6 +411,50 @@ def test_blacklist_sql_matches_reference_rules(store: Store) -> None:
     }
 
 
+def test_dates_and_long_operator_follow_the_latest_poll(store: Store) -> None:
+    store.upsert_trip_days(KEY, [_rec(delay=1)], observed_at=_at(15, 0))  # record without the new fields
+    row = store.get_trip_day(KEY, DAY, "1001#SRC1")
+    assert row is not None
+    assert (row["first_departure_date"], row["last_arrival_date"], row["op_long"]) == (None, None, None)
+    rec = _rec(
+        delay=2, first_departure_date="09.12.26", last_arrival_date="10.12.26", op_long='Test "Lang"; GmbH'
+    )
+    store.upsert_trip_days(KEY, [rec], observed_at=_at(15, 5))
+    row = store.get_trip_day(KEY, DAY, "1001#SRC1")
+    assert row is not None
+    assert (row["first_departure_date"], row["last_arrival_date"], row["op_long"]) == (
+        "09.12.26",
+        "10.12.26",
+        'Test "Lang"; GmbH',
+    )
+    assert row["sightings"] == 2
+
+
+def test_weekly_export_streams_every_journey_and_reads_back(store: Store) -> None:
+    from better_ride.compare import parse_weekly_file
+    from better_ride.weekly_file import WEEKLY_COLUMNS, csv_lines
+
+    records = [
+        _rec(f"{i}#W", delay=i % 3 or None, op_full="Fremd AG" if i % 2 else "Bus AG") for i in range(23)
+    ]
+    records.append(_rec("~ohne", delay=None, fid=None, quelle=None, has_vdv=False))
+    store.upsert_trip_days(KEY, records, observed_at=_at(15, 0))
+    store.upsert_trip_days(KEY, [_rec("0#W", delay=-2, day=date(2026, 12, 8))], observed_at=_at(15, 0))
+    store.blacklist_add_rule(BlacklistRule("Fremd AG", "", ""))  # the export ignores the blacklist
+    days = [date(2026, 12, 8), DAY]
+    streamed = list(store.iter_trip_days(KEY, days, chunk=5))
+    assert streamed == store.trip_days(KEY, days)
+    assert len(streamed) == 25
+    assert list(store.iter_trip_days(KEY, [])) == []
+    text = "".join(csv_lines(store.iter_trip_days(KEY, days, chunk=5), batch=7))
+    assert text.count("\n") == 26
+    back = parse_weekly_file(text.encode("utf-8"))
+    assert sorted((w.service_day, w.fid or "", w.min_delay, w.max_delay, w.has_vdv) for w in back) == sorted(
+        (r["service_day"], r["fid"] or "", r["min_delay"], r["max_delay"], r["has_vdv"]) for r in streamed
+    )
+    assert text.splitlines()[0].split(";") == [f'"{c}"' for c in WEEKLY_COLUMNS]
+
+
 def test_itcs_sources_exclude_include_replace(store: Store) -> None:
     assert store.itcs_sources() == []
     store.itcs_source_exclude(" 95 ", " Test-ITCS ")  # unknown ID: added, stored trimmed
@@ -591,3 +636,25 @@ def test_profiles_by_service_day(store: Store) -> None:
     profiles = store.trip_day_profiles(KEY, [DAY, date(2026, 12, 8)], by=("service_day",))
     assert sorted((p.service_day, p.count) for p in profiles) == [(date(2026, 12, 8), 1), (DAY, 1)]
     assert all(p.line is None for p in profiles)
+
+
+def test_cli_export_week_writes_the_file_atomically(
+    store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from better_ride.cli import main
+    from better_ride.config import ENV_FILE_VAR
+    from better_ride.sources.registry import EV_REPORT_KEY
+
+    monkeypatch.delenv(ENV_FILE_VAR, raising=False)
+    monkeypatch.setenv("DATABASE_URL", DB_URL or "")
+    store.upsert_trip_days(EV_REPORT_KEY, [_rec(f"{i}#C", delay=1) for i in range(3)], observed_at=_at(15, 0))
+    other = SourceKey("hrt1", "hrt2", "hapi")
+    store.upsert_trip_days(other, [_rec("anders#C", delay=1)], observed_at=_at(15, 0))  # not in it
+    target = tmp_path / "woche.csv"
+    assert main(["export-week", "--woche", "2026-W50", "--datei", str(target)]) == 0
+    lines = target.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 4 and lines[0].startswith('"name";"opdate"')
+    assert all('"09.12.26"' in line for line in lines[1:])
+    assert [p.name for p in tmp_path.iterdir()] == ["woche.csv"]  # no temporary file left
+    assert main(["export-week", "--woche", "2026-W99", "--datei", str(tmp_path / "x.csv")]) == 1
+    assert not (tmp_path / "x.csv").exists()

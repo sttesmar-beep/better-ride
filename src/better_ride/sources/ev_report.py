@@ -144,6 +144,9 @@ def parse_day_record(row: dict[str, str], trip: Trip) -> TripDayRecord | None:
         has_vdv=trip.has_vdv,
         min_delay=trip.delay_minutes,
         max_delay=trip.delay_minutes,
+        first_departure_date=_optional(row, "fdepdate"),
+        last_arrival_date=_optional(row, "larrdate"),
+        op_long=_optional(row, "op_long"),
     )
 
 
