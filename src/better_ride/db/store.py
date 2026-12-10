@@ -17,6 +17,7 @@ from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
 
+from better_ride.blacklist import NO_OPERATOR, BlacklistRule, like_pattern
 from better_ride.kpi import ALWAYS_ZERO_MIN_SIGHTINGS, Metric, TripDayProfile
 from better_ride.model import SourceKey, TripDayRecord
 
@@ -60,6 +61,28 @@ def _migrations_sql() -> str:
 
 
 # Fixed groupings for trip_day_profiles: name -> SQL expression (never user input).
+# Journey operator and line as the blacklist sees them (trimmed; no operator = NO_OPERATOR).
+assert "'" not in NO_OPERATOR
+_TRIP_OPERATOR = f"COALESCE(NULLIF(btrim(op_full), ''), '{NO_OPERATOR}')"
+_TRIP_LINE = "COALESCE(btrim(line), '')"
+
+
+def _rule_matches(operator: str, line: str) -> str:
+    """SQL: rule ``b`` hides a journey with this operator and line (see better_ride.blacklist)."""
+    return f"""b.operator IN ('', {operator})
+        AND (b.line_pattern = ''
+             OR (NOT b.is_pattern AND b.line_pattern = {line})
+             OR (b.is_pattern AND lower({line}) LIKE b.like_pattern ESCAPE '\\'))"""
+
+
+# SQL: the trip_day row is hidden by at least one blacklist rule. Fixed text, no values.
+_BLACKLISTED = f"EXISTS (SELECT 1 FROM blacklist_rule b WHERE {_rule_matches(_TRIP_OPERATOR, _TRIP_LINE)})"
+
+
+def _hide(hide_blacklisted: bool) -> str:
+    return f"AND NOT {_BLACKLISTED}" if hide_blacklisted else ""
+
+
 _PROFILE_GROUPINGS = {
     "line": "NULLIF(btrim(line), '')",
     "quelle": "NULLIF(btrim(quelle), '')",
@@ -67,7 +90,7 @@ _PROFILE_GROUPINGS = {
 }
 
 # Tables the application needs; created by ``init-db`` (schema.sql).
-EXPECTED_TABLES = ("fetch_run", "kpi_snapshot", "trip_day", "operator_blacklist")
+EXPECTED_TABLES = ("fetch_run", "kpi_snapshot", "trip_day", "operator_blacklist", "blacklist_rule")
 
 
 class Store:
@@ -428,7 +451,12 @@ class Store:
         return [(row["service_day"], row["n"]) for row in result]
 
     def trip_day_profiles(
-        self, key: SourceKey, days: Sequence[date], *, by: Collection[str] = ()
+        self,
+        key: SourceKey,
+        days: Sequence[date],
+        *,
+        by: Collection[str] = (),
+        hide_blacklisted: bool = True,
     ) -> list[TripDayProfile]:
         """Journey-days counted by raw attributes only; rules are applied in ``kpi``.
 
@@ -455,6 +483,7 @@ class Store:
             FROM trip_day
             WHERE context = %s AND system_id = %s AND source = %s
               AND service_day = ANY(%s)
+              {_hide(hide_blacklisted)}
             GROUP BY {positions}
             ORDER BY {positions}
         """
@@ -487,6 +516,7 @@ class Store:
         *,
         limit: int = 50_000,
         extra_only: bool = False,
+        hide_blacklisted: bool = True,
     ) -> list[dict[str, Any]]:
         """Journey-days whose line, operator, FID, source or stop names contain ``text``.
 
@@ -498,13 +528,14 @@ class Store:
         pattern = "%" + text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         with self._pool.connection() as conn:
             result = conn.execute(
-                """
+                f"""
                 SELECT * FROM trip_day
                 WHERE context = %s AND system_id = %s AND source = %s
                   AND service_day = ANY(%s)
                   AND concat_ws(' ', line, op_full, fid, quelle, first_stop_name, last_stop_name)
                       ILIKE %s
                   AND (is_extra OR NOT %s)
+                  {_hide(hide_blacklisted)}
                 ORDER BY service_day, btrim(op_full) NULLS LAST, btrim(line) NULLS LAST,
                          first_departure, journey_key
                 LIMIT %s
@@ -515,14 +546,17 @@ class Store:
 
     # --- stage 4.3: same planned run, data quality ---
 
-    def trip_days_with_shared_schedule(self, key: SourceKey, days: Sequence[date]) -> list[dict[str, Any]]:
+    def trip_days_with_shared_schedule(
+        self, key: SourceKey, days: Sequence[date], *, hide_blacklisted: bool = True
+    ) -> list[dict[str, Any]]:
         """Journey-days whose planned run (line, first stop, departure, last stop) occurs
-        more than once on their day. Grouping rules are applied in ``kpi.schedule_groups``."""
+        more than once on their day. Grouping rules are applied in ``kpi.schedule_groups``.
+        Blacklisted journeys neither show up nor count as a second run."""
         if not days:
             return []
         with self._pool.connection() as conn:
             result = conn.execute(
-                """
+                f"""
                 SELECT * FROM (
                     SELECT t.*, count(*) OVER (
                         PARTITION BY service_day, btrim(line), btrim(first_stop_no),
@@ -533,6 +567,7 @@ class Store:
                       AND service_day = ANY(%s)
                       AND btrim(line) <> '' AND btrim(first_stop_no) <> ''
                       AND btrim(first_departure) <> '' AND btrim(last_stop_no) <> ''
+                      {_hide(hide_blacklisted)}
                 ) s
                 WHERE same_run > 1
                 ORDER BY service_day, btrim(line), btrim(first_departure), btrim(first_stop_no),
@@ -543,15 +578,15 @@ class Store:
         return [dict(row) for row in result]
 
     def data_quality(
-        self, key: SourceKey, days: Sequence[date], *, hidden: Collection[str]
+        self, key: SourceKey, days: Sequence[date], *, hide_blacklisted: bool = True
     ) -> list[dict[str, Any]]:
         """Per day: journeys and how many lack line, operator, FID, source (with VDV) or stops.
-        Hidden (blacklisted) operators are left out. Raw counts; shares in ``kpi``."""
+        Blacklisted journeys are left out. Raw counts; shares in ``kpi``."""
         if not days:
             return []
         with self._pool.connection() as conn:
             result = conn.execute(
-                """
+                f"""
                 SELECT service_day,
                        count(*) AS trips,
                        count(*) FILTER (WHERE COALESCE(btrim(line), '') = '') AS no_line,
@@ -564,11 +599,11 @@ class Store:
                 FROM trip_day
                 WHERE context = %s AND system_id = %s AND source = %s
                   AND service_day = ANY(%s)
-                  AND NOT (COALESCE(btrim(op_full), '') = ANY(%s))
+                  {_hide(hide_blacklisted)}
                 GROUP BY service_day
                 ORDER BY service_day
                 """,
-                (key.context, key.system_id, key.source, list(days), list(hidden)),
+                (key.context, key.system_id, key.source, list(days)),
             ).fetchall()
         return [dict(row) for row in result]
 
@@ -614,28 +649,105 @@ class Store:
             ).fetchall()
         return [dict(row) for row in result]
 
-    # --- simple operator blacklist ---
+    # --- blacklist rules (as in rbl-auswertung) ---
 
-    def blacklist(self) -> list[dict[str, Any]]:
+    def blacklist_rules(self) -> list[dict[str, Any]]:
+        """Rules in list order: id, operator, line_pattern, comment, created_at."""
         with self._pool.connection() as conn:
             rows = conn.execute(
-                "SELECT operator, comment, created_at FROM operator_blacklist ORDER BY operator"
+                """
+                SELECT id, operator, line_pattern, comment, created_at
+                FROM blacklist_rule ORDER BY position, id
+                """
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def blacklist_add(self, operator: str, comment: str) -> None:
+    def blacklist_rule_count(self) -> int:
+        with self._pool.connection() as conn:
+            row = conn.execute("SELECT count(*) AS n FROM blacklist_rule").fetchone()
+        return int(row["n"]) if row else 0
+
+    @staticmethod
+    def _rule_values(rule: BlacklistRule) -> tuple[str, str, bool, str | None, str]:
+        clean = BlacklistRule(rule.operator.strip(), rule.line_pattern.strip(), rule.comment.strip())
+        if not clean.operator and not clean.line_pattern:
+            raise ValueError("Regel braucht Betreiber oder Linie/Muster")
+        pattern = like_pattern(clean.line_pattern) if clean.is_pattern else None
+        return clean.operator, clean.line_pattern, clean.is_pattern, pattern, clean.comment
+
+    def blacklist_add_rule(self, rule: BlacklistRule) -> None:
+        """Adds a rule at the end; the same operator and line only update the comment."""
+        values = self._rule_values(rule)
         with self._pool.connection() as conn:
             conn.execute(
                 """
-                INSERT INTO operator_blacklist (operator, comment) VALUES (%s, %s)
-                ON CONFLICT (operator) DO UPDATE SET comment = EXCLUDED.comment
+                INSERT INTO blacklist_rule
+                    (operator, line_pattern, is_pattern, like_pattern, comment, position)
+                VALUES (%s, %s, %s, %s, %s,
+                        (SELECT COALESCE(max(position), 0) + 1 FROM blacklist_rule))
+                ON CONFLICT (operator, line_pattern) DO UPDATE SET comment = EXCLUDED.comment
                 """,
-                (operator.strip(), comment.strip()),
+                values,
             )
             conn.commit()
 
-    def blacklist_remove(self, operator: str) -> bool:
+    def blacklist_remove_rule(self, rule_id: int) -> bool:
         with self._pool.connection() as conn:
-            cursor = conn.execute("DELETE FROM operator_blacklist WHERE operator = %s", (operator,))
+            cursor = conn.execute("DELETE FROM blacklist_rule WHERE id = %s", (rule_id,))
             conn.commit()
             return cursor.rowcount > 0
+
+    def blacklist_replace(self, rules: Sequence[BlacklistRule]) -> None:
+        """Replaces the whole list in one transaction (import); keeps the given order."""
+        values = [(*self._rule_values(rule), position) for position, rule in enumerate(rules, start=1)]
+        with self._pool.connection() as conn, conn.transaction():
+            conn.execute("DELETE FROM blacklist_rule")
+            with conn.cursor() as cur:
+                cur.executemany(
+                    """
+                    INSERT INTO blacklist_rule
+                        (operator, line_pattern, is_pattern, like_pattern, comment, position)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    """,
+                    values,
+                )
+
+    def blacklisted_count(self, key: SourceKey, days: Sequence[date]) -> int:
+        """Journey-days on these days hidden by at least one rule."""
+        if not days:
+            return 0
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                f"""
+                SELECT count(*) AS n FROM trip_day
+                WHERE context = %s AND system_id = %s AND source = %s
+                  AND service_day = ANY(%s) AND {_BLACKLISTED}
+                """,
+                (key.context, key.system_id, key.source, list(days)),
+            ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def blacklist_hits(self, key: SourceKey, days: Sequence[date]) -> dict[int, int]:
+        """Journey-days per rule id on these days (a journey can count for several rules).
+        Rules without hits are missing."""
+        if not days:
+            return {}
+        with self._pool.connection() as conn:
+            result = conn.execute(
+                f"""
+                WITH trips AS (
+                    SELECT {_TRIP_OPERATOR} AS operator, {_TRIP_LINE} AS line, count(*) AS n
+                    FROM trip_day
+                    WHERE context = %s AND system_id = %s AND source = %s
+                      AND service_day = ANY(%s)
+                    GROUP BY 1, 2
+                )
+                SELECT b.id, sum(t.n) AS hits
+                FROM blacklist_rule b
+                JOIN trips t ON {_rule_matches("t.operator", "t.line")}
+                GROUP BY b.id
+                ORDER BY b.id
+                """,
+                (key.context, key.system_id, key.source, list(days)),
+            ).fetchall()
+        return {int(r["id"]): int(r["hits"]) for r in result}

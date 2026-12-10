@@ -15,3 +15,16 @@ DELETE FROM kpi_snapshot WHERE source = 'hapi' AND context = 'hrt1' AND system_i
 UPDATE fetch_run
 SET context = 'hapi', system_id = 'rmv-open-data'
 WHERE source = 'hapi' AND context = 'hrt1' AND system_id = 'hrt2';
+
+-- 2026-12-09: the simple operator blacklist becomes rules ("operator only").
+-- Entries are moved (deleted from the old table), so a rule deleted later never comes back.
+WITH moved AS (
+    DELETE FROM operator_blacklist RETURNING operator, comment, created_at
+)
+INSERT INTO blacklist_rule (operator, line_pattern, is_pattern, like_pattern, comment, position, created_at)
+SELECT operator, '', FALSE, NULL, comment,
+       (SELECT COALESCE(max(position), 0) FROM blacklist_rule) + row_number() OVER (ORDER BY operator),
+       created_at
+FROM moved
+WHERE btrim(operator) <> ''
+ON CONFLICT (operator, line_pattern) DO NOTHING;

@@ -45,9 +45,6 @@ class FakeStore:
     def service_days(self, key: SourceKey) -> list[tuple[date, int]]:
         return []
 
-    def blacklist(self) -> list[dict[str, object]]:
-        return []
-
 
 def _settings(**over: object) -> Settings:
     base: dict[str, object] = {
@@ -131,6 +128,7 @@ def test_api_kpis_returns_stored_values() -> None:
 
 # --- stage 4.1: Auswertung page ---
 
+from better_ride.blacklist import NO_OPERATOR, BlacklistRule, matches  # noqa: E402
 from better_ride.kpi import TripDayProfile  # noqa: E402
 from better_ride.sources.registry import EV_REPORT_KEY  # noqa: E402
 
@@ -144,18 +142,18 @@ class EvalStore(FakeStore):
         self.asked: list[list[date]] = []
         self.grouped: list[tuple[str, ...]] = []
         self.searched: list[str] = []
-        self.listed: dict[str, str] = {}
+        self.rules: list[BlacklistRule] = []
+        self.quality_hide: bool | None = None
 
-    def service_days(self, key: SourceKey) -> list[tuple[date, int]]:
-        return list(self.days) if key == EV_REPORT_KEY else []
+    def add_rule(self, operator: str, line: str = "", comment: str = "") -> None:
+        self.rules.append(BlacklistRule(operator, line, comment))
 
-    def trip_day_profiles(
-        self, key: SourceKey, days: list[date], *, by: tuple[str, ...] = ()
-    ) -> list[TripDayProfile]:
-        self.asked.append(list(days))
-        self.grouped.append(tuple(by))
-        with_line, with_quelle = "line" in by, "quelle" in by
+    def hidden_by(self, operator: str | None, line: str | None) -> list[int]:
+        """Indexes of the rules that hide this journey (reference: better_ride.blacklist)."""
+        op = (operator or "").strip() or NO_OPERATOR
+        return [i for i, r in enumerate(self.rules) if matches(r, op, (line or "").strip())]
 
+    def _all_profiles(self) -> list[TripDayProfile]:
         def p(
             op: str | None,
             n: int,
@@ -168,26 +166,9 @@ class EvalStore(FakeStore):
             quelle: str = "ITCS-A",
         ) -> TripDayProfile:
             return TripDayProfile(
-                op,
-                extra,
-                vdv,
-                pred,
-                pred,
-                zero,
-                2,
-                n,
-                line=line if with_line else None,
-                quelle=(quelle if vdv else None) if with_quelle else None,
+                op, extra, vdv, pred, pred, zero, 2, n, line=line, quelle=quelle if vdv else None
             )
 
-        if "service_day" in by:  # Verlauf: 12-08 has everything, 12-09 only the good operator
-            per_day = []
-            for d in days:
-                base = self.trip_day_profiles(key, [d])[: 2 if d == date(2026, 12, 9) else None]
-                self.asked.pop()
-                self.grouped.pop()
-                per_day += [replace(b, service_day=d) for b in base]
-            return per_day
         return [
             p("Gute Bus GmbH", 9),
             p("Gute Bus GmbH", 1, pred=False, line="2"),
@@ -196,12 +177,64 @@ class EvalStore(FakeStore):
             p(None, 2, vdv=False, pred=False, extra=True),
         ]
 
+    def service_days(self, key: SourceKey) -> list[tuple[date, int]]:
+        return list(self.days) if key == EV_REPORT_KEY else []
+
+    def trip_day_profiles(
+        self,
+        key: SourceKey,
+        days: list[date],
+        *,
+        by: tuple[str, ...] = (),
+        hide_blacklisted: bool = True,
+    ) -> list[TripDayProfile]:
+        self.asked.append(list(days))
+        self.grouped.append(tuple(by))
+        if "service_day" in by:  # Verlauf: 12-08 has everything, 12-09 only the good operator
+            per_day = []
+            for d in days:
+                base = self.trip_day_profiles(key, [d], hide_blacklisted=hide_blacklisted)
+                self.asked.pop()
+                self.grouped.pop()
+                if d == date(2026, 12, 9):
+                    base = [b for b in base if b.operator == "Gute Bus GmbH"]
+                per_day += [replace(b, service_day=d) for b in base]
+            return per_day
+        kept = [
+            p for p in self._all_profiles() if not (hide_blacklisted and self.hidden_by(p.operator, p.line))
+        ]
+        return [
+            replace(
+                p,
+                line=p.line if "line" in by else None,
+                quelle=p.quelle if "quelle" in by else None,
+            )
+            for p in kept
+        ]
+
+    def blacklisted_count(self, key: SourceKey, days: list[date]) -> int:
+        return sum(p.count for p in self._all_profiles() if self.hidden_by(p.operator, p.line)) if days else 0
+
+    def blacklist_hits(self, key: SourceKey, days: list[date]) -> dict[int, int]:
+        hits: dict[int, int] = {}
+        for p in self._all_profiles() if days else []:
+            for i in self.hidden_by(p.operator, p.line):
+                hits[i + 1] = hits.get(i + 1, 0) + p.count
+        return hits
+
     def search_trip_days(
-        self, key: SourceKey, days: list[date], text: str, *, limit: int = 50_000, extra_only: bool = False
+        self,
+        key: SourceKey,
+        days: list[date],
+        text: str,
+        *,
+        limit: int = 50_000,
+        extra_only: bool = False,
+        hide_blacklisted: bool = True,
     ) -> list[dict[str, object]]:
         self.searched.append(text)
         if extra_only:
-            return [r for r in self.shared_rows(days) if r["is_extra"]]
+            return [r for r in self.trip_days_with_shared_schedule(key, days) if r["is_extra"]]
 
         def row(i: int, op: str, *, delay: int | None, vdv: bool = True) -> dict[str, object]:
             return {
@@ -213,7 +246,10 @@ class EvalStore(FakeStore):
 
         rows = [row(1, "Gute Bus GmbH", delay=2), row(2, 'Schlecht & "Co"', delay=None)]
         rows += [row(i, "Viel AG", delay=1) for i in range(10, 620)]
-        return rows
+        return [r for r in rows if not (hide_blacklisted and self._row_hidden(r))]
+
+    def _row_hidden(self, row: dict[str, object]) -> bool:
+        return bool(self.hidden_by(str(row["op_full"] or ""), str(row["line"] or "")))
 
     def shared_rows(self, days: list[date]) -> list[dict[str, object]]:
         def row(key: str, op: str, *, extra: bool, dep: str, delay: int | None) -> dict[str, object]:
@@ -231,11 +267,21 @@ class EvalStore(FakeStore):
             row("s3#C", 'Schlecht & "Co"', extra=False, dep="08:30", delay=0),  # double delivery
         ]
 
-    def trip_days_with_shared_schedule(self, key: SourceKey, days: list[date]) -> list[dict[str, object]]:
-        return self.shared_rows(days) if days else []
+    def trip_days_with_shared_schedule(
+        self, key: SourceKey, days: list[date], *, hide_blacklisted: bool = True
+    ) -> list[dict[str, object]]:
+        rows = (
+            [r for r in self.shared_rows(days) if not (hide_blacklisted and self._row_hidden(r))]
+            if days
+            else []
+        )
+        runs = [(r["line"], r["first_stop_no"], r["first_departure"], r["last_stop_no"]) for r in rows]
+        return [r for r, run in zip(rows, runs, strict=True) if runs.count(run) > 1]
 
-    def data_quality(self, key: SourceKey, days: list[date], *, hidden: object) -> list[dict[str, object]]:
-        self.quality_hidden = sorted(hidden)  # type: ignore[call-overload]
+    def data_quality(
+        self, key: SourceKey, days: list[date], *, hide_blacklisted: bool = True
+    ) -> list[dict[str, object]]:
+        self.quality_hide = hide_blacklisted
         return [
             {"service_day": d, "trips": 8, "no_line": 2, "no_operator": 0, "no_fid": 1,
              "vdv_without_source": 0, "no_stops": 0}
@@ -248,17 +294,36 @@ class EvalStore(FakeStore):
     def fetch_errors(self, key: SourceKey, days: list[date], *, limit: int = 10) -> list[dict[str, object]]:
         return [{"error": "ev_report HTTP <503>", "n": 3, "last": datetime(2026, 12, 8, 9, 5, tzinfo=UTC)}]
 
-    def blacklist(self) -> list[dict[str, object]]:
+    def blacklist_rules(self) -> list[dict[str, object]]:
+        created = datetime(2026, 12, 9, 10, tzinfo=UTC)
         return [
-            {"operator": op, "comment": c, "created_at": datetime(2026, 12, 9, 10, tzinfo=UTC)}
-            for op, c in sorted(self.listed.items())
+            {"id": i, "operator": r.operator, "line_pattern": r.line_pattern, "comment": r.comment,
+             "created_at": created}
+            for i, r in enumerate(self.rules, start=1)
+        ]  # fmt: skip
+
+    def blacklist_rule_count(self) -> int:
+        return len(self.rules)
+
+    def blacklist_add_rule(self, rule: BlacklistRule) -> None:
+        same = [
+            i
+            for i, r in enumerate(self.rules)
+            if (r.operator, r.line_pattern) == (rule.operator, rule.line_pattern)
         ]
+        if same:
+            self.rules[same[0]] = rule
+        else:
+            self.rules.append(rule)
 
-    def blacklist_add(self, operator: str, comment: str) -> None:
-        self.listed[operator] = comment
+    def blacklist_remove_rule(self, rule_id: int) -> bool:
+        if 1 <= rule_id <= len(self.rules):
+            del self.rules[rule_id - 1]
+            return True
+        return False
 
-    def blacklist_remove(self, operator: str) -> bool:
-        return self.listed.pop(operator, None) is not None
+    def blacklist_replace(self, rules: list[BlacklistRule]) -> None:
+        self.rules = list(rules)
 
     def poll_coverage(
         self, key: SourceKey, days: list[date], *, interval_seconds: float
@@ -389,22 +454,47 @@ def _post(
 def test_blacklist_hides_operator_everywhere() -> None:
     store = EvalStore()
     client = _eval_client(store)
-    assert (
-        _post(client, "/auswertung/blacklist", {"operator": ' Schlecht & "Co" ', "comment": "außerhalb"})
-        == 303
-    )
-    assert store.listed == {'Schlecht & "Co"': "außerhalb"}
+    data = {"operator": ' Schlecht & "Co" ', "line": "", "comment": "außerhalb"}
+    assert _post(client, "/auswertung/blacklist", data) == 303
+    assert store.rules == [BlacklistRule('Schlecht & "Co"', "", "außerhalb")]  # trimmed
     for view in ("betreiber", "linien", "quellen", "null"):
         text = _view(store, view, min="0")
         assert "Schlecht &amp;" not in text.split("Gesamt", 1)[1], view
     text = _view(store, "betreiber")
-    assert "4 Fahrten von 1 Betreiber der" in text
+    assert "4 Fahrten sind durch die" in text and "(1 Regel)" in text
     assert ">12<" in text  # total without the hidden 4
     assert "1 Treffer" not in _view(store, "fahrten", kat="vdv_without_prediction")
     page = client.get("/auswertung/blacklist", params={"tag": ["2026-12-08"]}).text
-    assert "außerhalb" in page and ">4<" in page
-    assert _post(client, "/auswertung/blacklist/entfernen", {"operator": 'Schlecht & "Co"'}) == 303
-    assert store.listed == {}
+    assert "außerhalb" in page and '<td class="r">4</td>' in page
+    assert "4 Fahrten ausgeblendet" in page
+    assert _post(client, "/auswertung/blacklist/entfernen", {"rule_id": "1"}) == 303
+    assert store.rules == []
+
+
+def test_blacklist_line_and_pattern_rules() -> None:
+    store = EvalStore()
+    client = _eval_client(store)
+    assert _post(client, "/auswertung/blacklist", {"operator": "", "line": "x_*", "comment": "Muster"}) == 303
+    assert _post(client, "/auswertung/blacklist", {"operator": "Gute Bus GmbH", "line": "2"}) == 303
+    text = _view(store, "linien", min="0")
+    assert "X_1" not in text  # pattern, any case, any operator
+    assert ">12<" in _view(store, "betreiber")  # 16 - 3 (X_1) - 1 (Gute, line 2)
+    page = client.get("/auswertung/blacklist", params={"tag": ["2026-12-08"]}).text
+    assert "<code>x_*</code>" in page and '<td class="r">3</td>' in page and '<td class="r">1</td>' in page
+    assert "4 Fahrten ausgeblendet" in page
+    assert (
+        _post(client, "/auswertung/blacklist", {"operator": "Gute Bus GmbH", "line": "2", "comment": "neu"})
+        == 303
+    )
+    assert [r.comment for r in store.rules] == ["Muster", "neu"]  # same rule: comment only
+
+
+def test_blacklist_rule_without_operator_means_no_operator() -> None:
+    store = EvalStore()
+    store.add_rule(NO_OPERATOR)
+    assert ">14<" in _view(store, "betreiber")  # 16 minus 2 without operator
+    page = _eval_client(store).get("/auswertung/blacklist").text
+    assert f'<option value="{NO_OPERATOR}">' in page  # offered as a choice
 
 
 def test_blacklist_rejects_foreign_or_missing_origin() -> None:
@@ -413,12 +503,23 @@ def test_blacklist_rejects_foreign_or_missing_origin() -> None:
     assert _post(client, "/auswertung/blacklist", {"operator": "X"}, origin="https://evil.example") == 403
     assert _post(client, "/auswertung/blacklist", {"operator": "X"}, origin=None) == 403
     assert _post(client, "/auswertung/blacklist", {"operator": "X"}, origin="null") == 403
-    store.listed["X"] = ""
+    store.add_rule("X")
     assert (
-        _post(client, "/auswertung/blacklist/entfernen", {"operator": "X"}, origin="https://evil.example")
+        _post(client, "/auswertung/blacklist/entfernen", {"rule_id": "1"}, origin="https://evil.example")
         == 403
     )
-    assert store.listed == {"X": ""}
+    files = {"datei": ("b.csv", CSV_HEADER + "Y;;\n")}
+    assert client.post("/auswertung/blacklist/import", files=files, follow_redirects=False).status_code == 403
+    assert (
+        client.post(
+            "/auswertung/blacklist/import/uebernehmen",
+            data={"csv_text": CSV_HEADER + "Y;;\n"},
+            headers={"origin": "https://evil.example"},
+            follow_redirects=False,
+        ).status_code
+        == 403
+    )
+    assert store.rules == [BlacklistRule("X", "")]
     headers = {"referer": "http://testserver/auswertung/blacklist"}
     assert (
         client.post(
@@ -428,12 +529,15 @@ def test_blacklist_rejects_foreign_or_missing_origin() -> None:
     )
 
 
-def test_blacklist_rejects_empty_or_too_long_operator() -> None:
+def test_blacklist_rejects_empty_or_too_long_rule() -> None:
     store = EvalStore()
     client = _eval_client(store)
-    assert _post(client, "/auswertung/blacklist", {"operator": "   "}) == 400
+    assert _post(client, "/auswertung/blacklist", {"operator": "   ", "line": " "}) == 400
     assert _post(client, "/auswertung/blacklist", {"operator": "x" * 301}) == 400
-    assert store.listed == {}
+    assert _post(client, "/auswertung/blacklist", {"line": "x" * 301}) == 400
+    assert _post(client, "/auswertung/blacklist", {"operator": "x", "comment": "c" * 1001}) == 400
+    assert _post(client, "/auswertung/blacklist/entfernen", {"rule_id": "kaputt"}) == 422
+    assert store.rules == []
 
 
 def test_blacklist_requires_login() -> None:
@@ -441,8 +545,15 @@ def test_blacklist_requires_login() -> None:
     store = EvalStore()
     client = TestClient(create_app(settings, store), follow_redirects=False)  # type: ignore[arg-type]
     assert client.get("/auswertung/blacklist").status_code == 303
+    assert client.get("/auswertung/blacklist.csv").status_code == 401
     assert _post(client, "/auswertung/blacklist", {"operator": "X"}) == 303  # to login, nothing stored
-    assert store.listed == {}
+    files = {"datei": ("b.csv", CSV_HEADER + "Y;;\n")}
+    headers = {"origin": "http://testserver"}
+    assert client.post("/auswertung/blacklist/import", files=files, headers=headers).status_code == 303
+    assert (
+        _post(client, "/auswertung/blacklist/import/uebernehmen", {"csv_text": CSV_HEADER + "Y;;\n"}) == 303
+    )
+    assert store.rules == []
 
 
 def test_operator_rows_link_to_prefilled_blacklist() -> None:
@@ -451,6 +562,111 @@ def test_operator_rows_link_to_prefilled_blacklist() -> None:
     assert "/auswertung/blacklist?betreiber=Schlecht%20%26%20%22Co%22&amp;tag=2026-12-08" in text
     page = _eval_client(store).get("/auswertung/blacklist", params={"betreiber": 'Schlecht & "Co"'}).text
     assert 'value="Schlecht &amp; &#34;Co&#34;"' in page
+
+
+# --- blacklist import / export (format of rbl-auswertung) ---
+
+CSV_HEADER = "Betreiber (leer = alle);Linie / Muster (z. B. Bus E*);Grund / Bemerkung\n"
+
+
+def _upload(client: TestClient, data: bytes | str) -> tuple[int, str]:
+    resp = client.post(
+        "/auswertung/blacklist/import",
+        files={"datei": ("liste.csv", data)},
+        headers={"origin": "http://testserver"},
+    )
+    return resp.status_code, resp.text
+
+
+def test_import_preview_stores_nothing_then_confirm_replaces_list() -> None:
+    store = EvalStore()
+    store.add_rule("Alt AG", "", "bleibt nicht")
+    client = _eval_client(store)
+    csv_text = CSV_HEADER + 'Schlecht & "Co";;außerhalb\n;Bus E*;Muster\n"Zarth; <GmbH>";RE 9;"mit ; drin"\n'
+    status, page = _upload(client, csv_text.encode("cp1252"))
+    assert status == 200
+    assert "3 Regeln erkannt" in page and "Aktuell gespeichert: 1 Regeln" in page
+    assert "Zarth; &lt;GmbH&gt;" in page  # escaped
+    assert "Muster" in page and "ganzer Betreiber" in page and "Betreiber + Linie" in page
+    assert store.rules == [BlacklistRule("Alt AG", "", "bleibt nicht")]  # preview stores nothing
+    hidden = page.split('name="csv_text" hidden>', 1)[1].split("</textarea>", 1)[0]
+    confirm = hidden.replace("&#34;", '"').replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    assert _post(client, "/auswertung/blacklist/import/uebernehmen", {"csv_text": confirm}) == 303
+    assert store.rules == [
+        BlacklistRule('Schlecht & "Co"', "", "außerhalb"),
+        BlacklistRule("", "Bus E*", "Muster"),
+        BlacklistRule("Zarth; <GmbH>", "RE 9", "mit ; drin"),
+    ]
+
+
+def test_import_preview_lists_bad_rows_and_refuses_bad_files() -> None:
+    store = EvalStore()
+    client = _eval_client(store)
+    status, page = _upload(client, CSV_HEADER + "A;1;x\n;;leer\nA;1;doppelt\n" + "B;" + "y" * 301 + ";\n")
+    assert status == 200
+    assert "1 Regeln erkannt" in page and "1 doppelte Zeilen" in page and "1 leere Zeilen" in page
+    assert "1 Zeilen ungültig" in page and "Zeile 5" in page
+    status, page = _upload(client, "Name;Linie\nA;1\n")
+    assert status == 400 and "übernehmen" not in page.split("<h1>", 1)[1].split("Abbrechen", 1)[1]
+    status, page = _upload(client, b"")
+    assert status == 400
+    status, page = _upload(client, b"x" * (2 * 1024 * 1024 + 1))
+    assert status == 400 and "Datei zu groß" in page
+    assert store.rules == []
+
+
+def test_import_confirm_rejects_invalid_or_empty_list() -> None:
+    store = EvalStore()
+    store.add_rule("Bleibt AG")
+    client = _eval_client(store)
+    assert _post(client, "/auswertung/blacklist/import/uebernehmen", {"csv_text": CSV_HEADER}) == 400
+    assert _post(client, "/auswertung/blacklist/import/uebernehmen", {"csv_text": "kaputt"}) == 400
+    assert (
+        _post(
+            client,
+            "/auswertung/blacklist/import/uebernehmen",
+            {"csv_text": CSV_HEADER + ";;x\nA;" + "y" * 301 + ";\n"},
+        )
+        == 400
+    )
+    assert store.rules == [BlacklistRule("Bleibt AG", "")]
+
+
+def test_import_of_many_rules_round_trips_through_the_form() -> None:
+    store = EvalStore()
+    client = _eval_client(store)
+    rows = "".join(
+        f'Betreiber {i} "ä";Linie {i % 7}*;Grund; {i}\n'.replace("Grund; ", '"Grund; ').replace(
+            f" {i}\n", f' {i}"\n'
+        )
+        for i in range(5000)
+    )
+    status, page = _upload(client, CSV_HEADER + rows)
+    assert status == 200 and "5000 Regeln erkannt" in page
+    hidden = page.split('name="csv_text" hidden>', 1)[1].split("</textarea>", 1)[0]
+    confirm = hidden.replace("&#34;", '"').replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    assert _post(client, "/auswertung/blacklist/import/uebernehmen", {"csv_text": confirm}) == 303
+    assert len(store.rules) == 5000
+    assert store.rules[4999] == BlacklistRule('Betreiber 4999 "ä"', "Linie 1*", "Grund; 4999")
+
+
+def test_export_is_rbl_format_and_reimports_unchanged() -> None:
+    store = EvalStore()
+    store.add_rule('Zarth; "GmbH"', "RE 9", "Grund\nmit Umbruch")
+    store.add_rule("", "Bus E*", "")
+    store.add_rule(NO_OPERATOR, "", "Fernverkehr")
+    client = _eval_client(store)
+    resp = client.get("/auswertung/blacklist.csv")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/csv")
+    assert "attachment" in resp.headers["content-disposition"]
+    assert resp.content.startswith(CSV_HEADER.encode())  # UTF-8 without BOM, like rbl-auswertung
+    before = list(store.rules)
+    status, _ = _upload(client, resp.content)
+    assert status == 200
+    from better_ride.blacklist import parse_csv
+
+    assert parse_csv(resp.content).rules == before
 
 
 def test_sources_view_min_trips_for_source_operator_table() -> None:
@@ -478,7 +694,7 @@ def test_overview_says_snapshot_with_times_and_last_poll() -> None:
 
 def test_overview_shows_today_so_far_from_day_memory() -> None:
     store = EvalStore()
-    store.listed['Schlecht & "Co"'] = ""
+    store.add_rule('Schlecht & "Co"')
     text = _eval_client(store, today=date(2026, 12, 9)).get("/").text
     assert store.asked == [[date(2026, 12, 9)]]  # today, not the newest complete day
     assert "Heute bisher" in text and "Mi 09.12.2026" in text
@@ -517,7 +733,7 @@ def test_extra_and_duplicates_view() -> None:
 
 def test_extra_and_duplicates_view_respects_blacklist() -> None:
     store = EvalStore()
-    store.listed['Schlecht & "Co"'] = ""
+    store.add_rule('Schlecht & "Co"')
     text = _view(store, "zusatz")
     assert "s3#C" not in text
     assert "0 Doppellieferungen" in text  # s2#A alone is no group any more
@@ -525,9 +741,8 @@ def test_extra_and_duplicates_view_respects_blacklist() -> None:
 
 def test_data_quality_view() -> None:
     store = EvalStore()
-    store.listed["Fremd AG"] = ""
     text = _view(store, "qualitaet")
-    assert store.quality_hidden == ["Fremd AG"]
+    assert store.quality_hide is True
     assert "25,0 %" in text  # 2 of 8 without line
     assert "280" in text and "Zeilenlimit" in text
     assert "ev_report HTTP &lt;503&gt;" in text  # escaped

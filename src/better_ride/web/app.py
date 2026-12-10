@@ -13,12 +13,20 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
+from better_ride.blacklist import (
+    MAX_COMMENT_LENGTH,
+    MAX_FIELD_LENGTH,
+    NO_OPERATOR,
+    BlacklistRule,
+    parse_csv,
+    to_csv,
+)
 from better_ride.config import Settings, load_settings
 from better_ride.db import Store
 from better_ride.kpi import (
@@ -26,8 +34,6 @@ from better_ride.kpi import (
     Metric,
     RblCategory,
     TripDayProfile,
-    exclude_operators,
-    profile_from_row,
     quality_shares,
     rank_always_zero,
     row_category,
@@ -87,7 +93,7 @@ VIEWS: dict[str, str] = {
 }
 HISTORY_DAYS = 31  # Verlauf: newest service days shown
 MAX_TRIP_ROWS = 500  # Einzelfahrten: at most this many rows on the page
-MAX_OPERATOR_LENGTH = 300
+MAX_IMPORT_BYTES = 2 * 1024 * 1024  # Blacklist-Import: larger files are refused
 DEFAULT_MIN_TRIPS = 10  # Linien: hide lines with fewer journeys
 DEFAULT_MIN_BASIS = 10  # Immer 0 Min.: hide groups with a smaller basis
 
@@ -260,15 +266,12 @@ def create_app(
         if db.service_days(EV_REPORT_KEY):
             day = today()
             known = {d for d, _ in db.service_days(EV_REPORT_KEY)}
-            hidden_ops = {row["operator"] for row in db.blacklist()}
-            profiles, hidden = exclude_operators(
-                db.trip_day_profiles(EV_REPORT_KEY, [day]) if day in known else [], hidden_ops
-            )
+            profiles = db.trip_day_profiles(EV_REPORT_KEY, [day]) if day in known else []
             context["today_panel"] = {
                 "key": EV_REPORT_KEY,
                 "day": day,
                 "total": summarize(profiles),
-                "hidden": hidden,
+                "hidden": db.blacklisted_count(EV_REPORT_KEY, [day]) if day in known else 0,
                 "link": "/auswertung?" + urlencode([("tag", day.isoformat())]),
                 "complete": RblCategory.BOTH_VALUES,
             }
@@ -306,10 +309,7 @@ def create_app(
         coverage = db.poll_coverage(
             key, [d for d, _ in available], interval_seconds=EV_REPORT_INTERVAL_SECONDS
         )
-        hidden_ops = {row["operator"] for row in db.blacklist()}
-        base, hidden_trips = exclude_operators(
-            db.trip_day_profiles(key, selected) if selected else [], hidden_ops
-        )
+        base = db.trip_day_profiles(key, selected) if selected else []
         day_qs = urlencode([("tag", d.isoformat()) for d in selected])
         context: dict[str, Any] = {
             "key": key,
@@ -319,8 +319,8 @@ def create_app(
             "available": [{"day": d, "trips": n, "coverage": coverage.get(d)} for d, n in available],
             "selected": selected,
             "total": summarize(base),
-            "hidden_ops": sorted(hidden_ops),
-            "hidden_trips": hidden_trips,
+            "rule_count": db.blacklist_rule_count(),
+            "hidden_trips": db.blacklisted_count(key, selected),
             "categories": list(CATEGORY_LABELS.items()),
             "category_labels": CATEGORY_LABELS,
             "complete": RblCategory.BOTH_VALUES,
@@ -333,7 +333,7 @@ def create_app(
             context["operators"] = summarize_by_operator(base)
         elif view == "linien":
             min_trips = _min_value(min, DEFAULT_MIN_TRIPS)
-            profiles = _visible(db, selected, ("line",), hidden_ops)
+            profiles = _visible(db, selected, ("line",))
             rows = summarize_by(profiles, lambda p: (p.operator, p.line))
             if betreiber:
                 rows = [r for r in rows if (r[0][0] or "") == betreiber]
@@ -346,7 +346,7 @@ def create_app(
             }
         elif view == "quellen":
             min_trips = _min_value(min, DEFAULT_MIN_TRIPS)
-            profiles = with_vdv_only(_visible(db, selected, ("quelle",), hidden_ops))
+            profiles = with_vdv_only(_visible(db, selected, ("quelle",)))
             pairs = summarize_by(profiles, lambda p: (p.quelle, p.operator))
             context |= {
                 "sources": summarize_by(profiles, lambda p: p.quelle),
@@ -356,7 +356,7 @@ def create_app(
             }
         elif view == "null":
             min_basis = _min_value(min, DEFAULT_MIN_BASIS)
-            profiles = with_vdv_only(_visible(db, selected, ("quelle",), hidden_ops))
+            profiles = with_vdv_only(_visible(db, selected, ("quelle",)))
             context |= {
                 "min_value": min_basis,
                 "zero_sources": rank_always_zero(
@@ -367,17 +367,10 @@ def create_app(
                 ),
             }
         elif view == "zusatz":
-
-            def visible(row: dict[str, Any]) -> bool:
-                return profile_from_row(row).operator not in hidden_ops
-
-            groups = schedule_groups(
-                r for r in db.trip_days_with_shared_schedule(key, selected) if visible(r)
-            )
+            groups = schedule_groups(db.trip_days_with_shared_schedule(key, selected))
             extras = [
                 {**r, "category": row_category(r)}
                 for r in (db.search_trip_days(key, selected, "", extra_only=True) if selected else [])
-                if visible(r)
             ]
             context |= {
                 "groups": [(g.kind, [{**r, "category": row_category(r)} for r in g.rows]) for g in groups],
@@ -394,7 +387,7 @@ def create_app(
                 "max_rows": MAX_TRIP_ROWS,
             }
         elif view == "qualitaet":
-            quality = db.data_quality(key, selected, hidden=sorted(hidden_ops))
+            quality = db.data_quality(key, selected)
             context |= {
                 "quality": [
                     {
@@ -412,7 +405,7 @@ def create_app(
             }
         elif view == "verlauf":
             history_days = [d for d, _ in available][:HISTORY_DAYS]
-            profiles = _visible(db, history_days, ("service_day",), hidden_ops)
+            profiles = _visible(db, history_days, ("service_day",))
             options = sorted({p.operator for p in profiles if p.operator})
             if betreiber:
                 profiles = [p for p in profiles if p.operator == betreiber]
@@ -431,8 +424,6 @@ def create_app(
             wanted = RblCategory(kat) if kat in {str(c) for c in RblCategory} else None
             hits: list[dict[str, Any]] = []
             for row in db.search_trip_days(key, selected, q[:200]) if selected else []:
-                if profile_from_row(row).operator in hidden_ops:
-                    continue
                 category = row_category(row)
                 if wanted is None or category == wanted:
                     hits.append({**row, "category": category})
@@ -445,9 +436,10 @@ def create_app(
             }
         return templates.TemplateResponse(request, "auswertung.html", context)
 
-    def _visible(db: Store, days: list[date], by: tuple[str, ...], hidden: set[str]) -> list[TripDayProfile]:
-        profiles = db.trip_day_profiles(EV_REPORT_KEY, days, by=by) if days else []
-        return exclude_operators(profiles, hidden)[0]
+    def _visible(db: Store, days: list[date], by: tuple[str, ...]) -> list[TripDayProfile]:
+        return db.trip_day_profiles(EV_REPORT_KEY, days, by=by) if days else []
+
+    # --- blacklist rules (as in rbl-auswertung) ---
 
     @app.get("/auswertung/blacklist", response_class=HTMLResponse)
     def blacklist_page(
@@ -457,26 +449,36 @@ def create_app(
         _: None = Depends(require_login_page),
         db: Store = Depends(get_store),
     ) -> HTMLResponse:
-        return _blacklist_response(request, db, tag, prefill=betreiber, error=None)
+        return _blacklist_response(request, db, tag, prefill=BlacklistRule(betreiber, ""), error=None)
 
     def _blacklist_response(
-        request: Request, db: Store, tag: list[str], *, prefill: str, error: str | None, status: int = 200
+        request: Request,
+        db: Store,
+        tag: list[str],
+        *,
+        prefill: BlacklistRule,
+        error: str | None,
+        status: int = 200,
     ) -> HTMLResponse:
         _, selected = selected_days(db, tag)
-        entries = db.blacklist()
-        listed = {e["operator"] for e in entries}
-        profiles = db.trip_day_profiles(EV_REPORT_KEY, selected) if selected else []
+        rules = db.blacklist_rules()
+        hits = db.blacklist_hits(EV_REPORT_KEY, selected)
+        profiles = db.trip_day_profiles(EV_REPORT_KEY, selected, hide_blacklisted=False) if selected else []
         counts: dict[str, int] = {}
         for p in profiles:
-            if p.operator:
-                counts[p.operator] = counts.get(p.operator, 0) + p.count
+            name = p.operator or NO_OPERATOR
+            counts[name] = counts.get(name, 0) + p.count
         context = {
-            "entries": [{**e, "trips": counts.get(e["operator"], 0)} for e in entries],
-            "options": sorted((op, n) for op, n in counts.items() if op not in listed),
+            "rules": [{**r, "hits": hits.get(r["id"], 0)} for r in rules],
+            "hidden_trips": db.blacklisted_count(EV_REPORT_KEY, selected),
+            "options": sorted(counts.items()),
             "selected": selected,
             "day_qs": urlencode([("tag", d.isoformat()) for d in selected]),
             "prefill": prefill,
             "error": error,
+            "max_field": MAX_FIELD_LENGTH,
+            "max_comment": MAX_COMMENT_LENGTH,
+            "no_operator": NO_OPERATOR,
             "now": datetime.now(UTC),
         }
         return templates.TemplateResponse(request, "blacklist.html", context, status_code=status)
@@ -485,34 +487,96 @@ def create_app(
     def blacklist_add(
         request: Request,
         operator: str = Form(""),
+        line: str = Form(""),
         comment: str = Form(""),
         _: None = Depends(require_login_page),
         __: None = Depends(check_origin),
         db: Store = Depends(get_store),
     ) -> Response:
-        operator, comment = operator.strip(), comment.strip()
-        if not operator or len(operator) > MAX_OPERATOR_LENGTH or len(comment) > 1000:
+        rule = BlacklistRule(operator.strip(), line.strip(), comment.strip())
+        if (
+            not (rule.operator or rule.line_pattern)
+            or max(len(rule.operator), len(rule.line_pattern)) > MAX_FIELD_LENGTH
+            or len(rule.comment) > MAX_COMMENT_LENGTH
+        ):
             return _blacklist_response(
                 request,
                 db,
                 [],
-                prefill=operator[:MAX_OPERATOR_LENGTH],
-                error="Bitte einen Betreiber angeben (höchstens 300 Zeichen).",
+                prefill=BlacklistRule(rule.operator[:MAX_FIELD_LENGTH], rule.line_pattern[:MAX_FIELD_LENGTH]),
+                error=(
+                    f"Bitte Betreiber oder Linie/Muster angeben (je höchstens {MAX_FIELD_LENGTH} Zeichen, "
+                    f"Grund höchstens {MAX_COMMENT_LENGTH})."
+                ),
                 status=400,
             )
-        db.blacklist_add(operator, comment)
-        log.info("blacklist: operator added")
+        db.blacklist_add_rule(rule)
+        log.info("blacklist: rule added")
         return RedirectResponse(url="/auswertung/blacklist", status_code=303)
 
     @app.post("/auswertung/blacklist/entfernen")
     def blacklist_remove(
-        operator: str = Form(...),
+        rule_id: int = Form(...),
         _: None = Depends(require_login_page),
         __: None = Depends(check_origin),
         db: Store = Depends(get_store),
     ) -> Response:
-        db.blacklist_remove(operator)
-        log.info("blacklist: operator removed")
+        db.blacklist_remove_rule(rule_id)
+        log.info("blacklist: rule removed")
+        return RedirectResponse(url="/auswertung/blacklist", status_code=303)
+
+    @app.get("/auswertung/blacklist.csv")
+    def blacklist_export(_: None = Depends(require_login), db: Store = Depends(get_store)) -> Response:
+        """The rule list in the CSV format of rbl-auswertung (UTF-8, ``;``)."""
+        rules = [BlacklistRule(r["operator"], r["line_pattern"], r["comment"]) for r in db.blacklist_rules()]
+        return Response(
+            to_csv(rules),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="blacklist.csv"'},
+        )
+
+    @app.post("/auswertung/blacklist/import", response_class=HTMLResponse)
+    async def blacklist_import_preview(
+        request: Request,
+        datei: UploadFile = File(...),
+        _: None = Depends(require_login_page),
+        __: None = Depends(check_origin),
+        db: Store = Depends(get_store),
+    ) -> HTMLResponse:
+        """Step 1: read the file and show what would be taken over. Nothing is stored yet."""
+        data = await datei.read(MAX_IMPORT_BYTES + 1)
+        if len(data) > MAX_IMPORT_BYTES:
+            result = None
+            error = f"Datei zu groß (höchstens {MAX_IMPORT_BYTES // (1024 * 1024)} MB)."
+        else:
+            result, error = parse_csv(data), None
+        context = {
+            "result": result,
+            "error": error,
+            "csv_text": to_csv(result.rules) if result and result.rules else "",
+            "current": db.blacklist_rule_count(),
+            "no_operator": NO_OPERATOR,
+            "now": datetime.now(UTC),
+        }
+        ok = result is not None and bool(result.rules)
+        log.info("blacklist: import preview (%s rules)", len(result.rules) if result else 0)
+        return templates.TemplateResponse(
+            request, "blacklist_import.html", context, status_code=200 if ok else 400
+        )
+
+    @app.post("/auswertung/blacklist/import/uebernehmen")
+    def blacklist_import_confirm(
+        csv_text: str = Form(""),
+        _: None = Depends(require_login_page),
+        __: None = Depends(check_origin),
+        db: Store = Depends(get_store),
+    ) -> Response:
+        """Step 2: replace the whole list with the previewed rules."""
+        result = parse_csv(csv_text.encode("utf-8"))
+        if result.errors or not result.rules:
+            raise HTTPException(status_code=400, detail="Import ungültig, bitte die Datei erneut hochladen.")
+        db.blacklist_replace(result.rules)
+        log.info("blacklist: list replaced by import (%s rules)", len(result.rules))
         return RedirectResponse(url="/auswertung/blacklist", status_code=303)
 
     @app.get("/api/kpis")

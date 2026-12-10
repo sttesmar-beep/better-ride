@@ -83,3 +83,21 @@ CREATE TABLE IF NOT EXISTS operator_blacklist (
     comment    TEXT        NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Blacklist rules as in rbl-auswertung (decision 2026-12-09); replaces operator_blacklist,
+-- which stays only so that the previous version still runs after a rollback.
+-- operator '' = every operator, line_pattern '' = every line; never both empty.
+-- Rules are applied in SQL by Store (see better_ride.blacklist for the reference).
+CREATE TABLE IF NOT EXISTS blacklist_rule (
+    id           BIGSERIAL   PRIMARY KEY,
+    operator     TEXT        NOT NULL DEFAULT '',  -- trimmed; "(Ohne Betreiber / Fernverkehr)" = none
+    line_pattern TEXT        NOT NULL DEFAULT '',  -- trimmed line name, or pattern with * and ?
+    is_pattern   BOOLEAN     NOT NULL,
+    like_pattern TEXT,                            -- lower-case LIKE form of a pattern
+    comment      TEXT        NOT NULL DEFAULT '',
+    position     INTEGER     NOT NULL,            -- order of the list (import, export)
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (operator, line_pattern),
+    CHECK (operator <> '' OR line_pattern <> ''),
+    CHECK (NOT is_pattern OR like_pattern IS NOT NULL)
+);

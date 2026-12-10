@@ -134,9 +134,9 @@ def test_profile_from_row() -> None:
     assert profile_from_row({**row, "min_delay": None}).zero_only is False
 
 
-# --- stage 4.2 and blacklist ---
+# --- stage 4.2 ---
 
-from better_ride.kpi import exclude_operators, summarize_by, with_vdv_only  # noqa: E402
+from better_ride.kpi import summarize_by, with_vdv_only  # noqa: E402
 
 
 def test_summarize_by_line_worst_first() -> None:
@@ -165,14 +165,6 @@ def test_always_zero_basis_is_complete_predictions_seen_twice() -> None:
     assert s.always_zero_basis == 5
     assert s.always_zero_share_of_basis == pytest.approx(2 / 5)
     assert summarize([_p(sightings=1)]).always_zero_share_of_basis is None
-
-
-def test_exclude_operators_counts_what_is_hidden() -> None:
-    profiles = [_p("A", n=3), _p("B", n=4), _p(None, n=2)]
-    kept, hidden = exclude_operators(profiles, {"B", "gibt es nicht"})
-    assert [p.operator for p in kept] == ["A", None]
-    assert hidden == 4
-    assert exclude_operators(profiles, set()) == (profiles, 0)
 
 
 def test_with_vdv_only() -> None:

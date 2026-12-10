@@ -1,39 +1,52 @@
 {% extends "base.html" %}
 {% block title %}Blacklist &middot; better-ride{% endblock %}
 {% block content %}
-<h1>Betreiber-Blacklist</h1>
-<p class="sub">Betreiber auf dieser Liste werden in allen Auswertungen ausgeblendet und nicht mitgezählt (z. B. Betreiber außerhalb des RMV). Die Daten selbst bleiben unverändert gespeichert.
+<h1>Blacklist</h1>
+<p class="sub">Fahrten, auf die eine Regel passt, werden in allen Auswertungen und in „Heute bisher“ ausgeblendet und nicht mitgezählt (z. B. Betreiber außerhalb des RMV). Die Daten selbst bleiben unverändert gespeichert. Regeln wie in rbl-auswertung.
 <a href="/auswertung?{{ day_qs }}">Zurück zur Auswertung</a></p>
 
 <section class="panel">
-    <h2>Betreiber ausblenden</h2>
+    <h2>Regel hinzufügen</h2>
     {% if error %}<p class="error">{{ error }}</p>{% endif %}
     <form class="filters" method="post" action="/auswertung/blacklist">
-        <label>Betreiber <input name="operator" list="ops" value="{{ prefill }}" required maxlength="300" class="wide-input"></label>
+        <label>Betreiber <input name="operator" list="ops" value="{{ prefill.operator }}" maxlength="{{ max_field }}" class="wide-input" placeholder="leer = alle"></label>
         <datalist id="ops">{% for op, n in options %}<option value="{{ op }}">{{ n }} Fahrten</option>{% endfor %}</datalist>
-        <label>Kommentar <input name="comment" maxlength="1000" placeholder="z. B. außerhalb RMV" class="wide-input"></label>
-        <button type="submit">Ausblenden</button>
+        <label>Linie / Muster <input name="line" value="{{ prefill.line_pattern }}" maxlength="{{ max_field }}" placeholder="z. B. Bus E*"></label>
+        <label>Grund <input name="comment" maxlength="{{ max_comment }}" placeholder="z. B. außerhalb RMV" class="wide-input"></label>
+        <button type="submit">Hinzufügen</button>
     </form>
-    <p class="hint">Vorschläge aus {% for d in selected %}{{ d | day }}{% if not loop.last %}, {% endif %}{% else %}–{% endfor %}. Der Name muss genau dem Betreibernamen im ev_report entsprechen.</p>
+    <p class="hint">Betreiber genau wie im ev_report, Fahrten ohne Betreiber heißen „{{ no_operator }}“. Linie ohne <code>*</code>/<code>?</code>: genau gleich (Groß-/Kleinschreibung zählt). Mit <code>*</code> (beliebig viele Zeichen) oder <code>?</code> (ein Zeichen): Muster, Groß-/Kleinschreibung egal. Leeres Feld = alle. Gleiche Regel noch einmal: nur der Grund wird geändert.</p>
 </section>
 
 <section class="panel">
-    <h2>Ausgeblendet ({{ entries | length }})</h2>
+    <h2>Liste importieren / exportieren</h2>
+    <form class="filters" method="post" action="/auswertung/blacklist/import" enctype="multipart/form-data">
+        <label>CSV-Datei <input type="file" name="datei" accept=".csv,text/csv" required></label>
+        <button type="submit">Vorschau anzeigen</button>
+    </form>
+    <p class="links"><a href="/auswertung/blacklist.csv">Aktuelle Liste als CSV herunterladen</a> ({{ rules | length }} Regeln)</p>
+    <p class="hint">Format wie in rbl-auswertung: Trennzeichen <code>;</code>, Spalten „Betreiber (leer = alle)“, „Linie / Muster (z. B. Bus E*)“, „Grund / Bemerkung“. Der Import <strong>ersetzt die ganze Liste</strong>; vorher siehst du eine Vorschau.</p>
+</section>
+
+<section class="panel">
+    <h2>Regeln ({{ rules | length }}) &middot; {{ hidden_trips }} Fahrten ausgeblendet an {% for d in selected %}{{ d | day }}{% if not loop.last %}, {% endif %}{% else %}–{% endfor %}</h2>
     <table class="grid">
-        <thead><tr><th>Betreiber</th><th>Kommentar</th><th class="r">Fahrten an den gewählten Tagen</th><th>seit</th><th></th></tr></thead>
+        <thead><tr><th>Betreiber</th><th>Linie / Muster</th><th>Grund</th><th class="r">Treffer an den gewählten Tagen</th><th>seit</th><th></th></tr></thead>
         <tbody>
-        {% for e in entries %}
+        {% for r in rules %}
             <tr>
-                <td>{{ e.operator }}</td>
-                <td>{{ e.comment }}</td>
-                <td class="r">{{ e.trips }}</td>
-                <td class="nw">{{ e.created_at.strftime('%d.%m.%Y') }}</td>
-                <td><form method="post" action="/auswertung/blacklist/entfernen"><input type="hidden" name="operator" value="{{ e.operator }}"><button type="submit" class="link">wieder einblenden</button></form></td>
+                <td>{% if r.operator %}{{ r.operator }}{% else %}<span class="muted">alle</span>{% endif %}</td>
+                <td>{% if r.line_pattern %}<code>{{ r.line_pattern }}</code>{% else %}<span class="muted">alle</span>{% endif %}</td>
+                <td>{{ r.comment }}</td>
+                <td class="r">{{ r.hits }}</td>
+                <td class="nw">{{ r.created_at.strftime('%d.%m.%Y') }}</td>
+                <td><form method="post" action="/auswertung/blacklist/entfernen"><input type="hidden" name="rule_id" value="{{ r.id }}"><button type="submit" class="link">löschen</button></form></td>
             </tr>
         {% else %}
-            <tr><td colspan="5" class="empty">Noch kein Betreiber ausgeblendet.</td></tr>
+            <tr><td colspan="6" class="empty">Noch keine Regel.</td></tr>
         {% endfor %}
         </tbody>
     </table>
+    <p class="hint">Eine Fahrt, auf die mehrere Regeln passen, zählt bei jeder dieser Regeln als Treffer, ausgeblendet ist sie nur einmal.</p>
 </section>
 {% endblock %}

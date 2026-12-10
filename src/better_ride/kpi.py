@@ -10,7 +10,7 @@ The metric set mirrors the oepnvpulse live key figures.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
@@ -318,16 +318,6 @@ def summarize_by[K: Hashable](
 def summarize_by_operator(profiles: Iterable[TripDayProfile]) -> list[tuple[str | None, TripDaySummary]]:
     """One summary per operator (``None`` = without operator), worst first."""
     return summarize_by(profiles, lambda p: p.operator)
-
-
-def exclude_operators(
-    profiles: Sequence[TripDayProfile], hidden: Collection[str]
-) -> tuple[list[TripDayProfile], int]:
-    """Drop blacklisted operators. Returns (kept profiles, number of hidden journeys)."""
-    if not hidden:
-        return list(profiles), 0
-    kept = [p for p in profiles if p.operator not in hidden]
-    return kept, sum(p.count for p in profiles if p.operator in hidden)
 
 
 def with_vdv_only(profiles: Iterable[TripDayProfile]) -> list[TripDayProfile]:

@@ -95,3 +95,5 @@ td.trend { position: relative; min-width: 12rem; }
 .trendbar { display: inline-block; height: 0.6rem; border-radius: 3px; background: currentColor; opacity: 0.55; margin-right: 0.5rem; vertical-align: 0.05rem; }
 .trend .r { display: inline; }
 .panel h3 { font-size: 0.9rem; margin: 1.2rem 0 0.4rem; }
+.muted { color: var(--muted); }
+ul.errors { margin: 0.3rem 0 0.8rem; padding-left: 1.2rem; font-size: 0.85rem; }

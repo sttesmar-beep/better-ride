@@ -7,12 +7,14 @@ database: the tests truncate the tables. Never point this at a live database.
 from __future__ import annotations
 
 import os
+import random
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import pytest
 
+from better_ride.blacklist import NO_OPERATOR, BlacklistRule, matches
 from better_ride.collector import poll_once
 from better_ride.db import Store
 from better_ride.model import FetchResult, SourceKey, Trip, TripDayRecord
@@ -35,7 +37,7 @@ def store() -> Iterator[Store]:
     s.init_schema()
     s.init_schema()  # idempotent
     with s._pool.connection() as conn:
-        conn.execute("TRUNCATE kpi_snapshot, fetch_run, trip_day, operator_blacklist")
+        conn.execute("TRUNCATE kpi_snapshot, fetch_run, trip_day, operator_blacklist, blacklist_rule")
         conn.commit()
     yield s
     s.close()
@@ -312,17 +314,106 @@ def test_profiles_reject_unknown_grouping(store: Store) -> None:
 # --- blacklist (simple, before stage 4.4) ---
 
 
-def test_blacklist_add_update_remove(store: Store) -> None:
-    assert store.blacklist() == []
-    store.blacklist_add("Rhein-Neckar-Verkehr GmbH", "außerhalb RMV")
-    store.blacklist_add('Zarth "GmbH"; %_', "")
-    store.blacklist_add("Rhein-Neckar-Verkehr GmbH", "außerhalb RMV-Gebiet")  # update comment
-    rows = store.blacklist()
-    assert [r["operator"] for r in rows] == ["Rhein-Neckar-Verkehr GmbH", 'Zarth "GmbH"; %_']
-    assert rows[0]["comment"] == "außerhalb RMV-Gebiet"
-    assert store.blacklist_remove('Zarth "GmbH"; %_') is True
-    assert store.blacklist_remove("gibt es nicht") is False
-    assert [r["operator"] for r in store.blacklist()] == ["Rhein-Neckar-Verkehr GmbH"]
+def test_blacklist_rules_add_update_order_remove_replace(store: Store) -> None:
+    assert store.blacklist_rules() == []
+    store.blacklist_add_rule(BlacklistRule("Rhein-Neckar-Verkehr GmbH", "", "außerhalb RMV"))
+    store.blacklist_add_rule(BlacklistRule(' Zarth "GmbH"; %_ ', " RE 9 ", ""))  # stored trimmed
+    store.blacklist_add_rule(BlacklistRule("", "IC*", "Fernverkehr"))
+    store.blacklist_add_rule(BlacklistRule("Rhein-Neckar-Verkehr GmbH", "", "neu"))  # same rule: comment only
+    rules = store.blacklist_rules()
+    assert [(r["operator"], r["line_pattern"], r["comment"]) for r in rules] == [
+        ("Rhein-Neckar-Verkehr GmbH", "", "neu"),
+        ('Zarth "GmbH"; %_', "RE 9", ""),
+        ("", "IC*", "Fernverkehr"),
+    ]
+    with pytest.raises(ValueError):
+        store.blacklist_add_rule(BlacklistRule(" ", "", "leer"))
+    assert store.blacklist_remove_rule(rules[1]["id"]) is True
+    assert store.blacklist_remove_rule(rules[1]["id"]) is False
+    store.blacklist_replace([BlacklistRule("B", "", ""), BlacklistRule("A", "x", "y")])
+    assert [(r["operator"], r["line_pattern"]) for r in store.blacklist_rules()] == [("B", ""), ("A", "x")]
+    store.blacklist_replace([])
+    assert store.blacklist_rules() == []
+
+
+def test_old_operator_entries_move_to_rules_once(store: Store) -> None:
+    with store._pool.connection() as conn:
+        conn.execute("INSERT INTO operator_blacklist (operator, comment) VALUES ('Alt AG', 'von früher')")
+        conn.commit()
+    store.init_schema()
+    store.init_schema()
+    rules = store.blacklist_rules()
+    assert [(r["operator"], r["line_pattern"], r["comment"]) for r in rules] == [("Alt AG", "", "von früher")]
+    store.blacklist_remove_rule(rules[0]["id"])
+    store.init_schema()
+    assert store.blacklist_rules() == []  # a deleted rule does not come back
+
+
+def test_blacklist_sql_matches_reference_rules(store: Store) -> None:
+    """Gegenrechnung: the database hides exactly what ``blacklist.matches`` hides."""
+    rng = random.Random(20261209)
+    operators = ["Bus AG", "bus ag", " Bus AG ", "Bahn 'GmbH'", "100% _AG", "", "  ", None]
+    lines = [
+        "Bus E1",
+        "BUS E20",
+        "bus e3",
+        "IC 2",
+        "ICE",
+        "1_x",
+        "1x",
+        "100%",
+        "RE 9",
+        "re 9",
+        " RE 9 ",
+        "",
+        None,
+    ]
+    records = [
+        _rec(f"{i}#S", delay=rng.choice([None, 1]), op_full=rng.choice(operators), line=rng.choice(lines))
+        for i in range(300)
+    ]
+    store.upsert_trip_days(KEY, records, observed_at=_at(15, 0))
+    rules = [
+        BlacklistRule("Bus AG", "", ""),
+        BlacklistRule("", "RE 9", ""),
+        BlacklistRule("Bahn 'GmbH'", "IC*", ""),
+        BlacklistRule("", "bus e?", ""),
+        BlacklistRule("", "1_*", ""),
+        BlacklistRule("100% _AG", "100%", ""),
+        BlacklistRule(NO_OPERATOR, "ICE", ""),
+    ]
+    store.blacklist_replace(rules)
+
+    def norm_op(r: TripDayRecord) -> str:
+        return (r.op_full or "").strip() or NO_OPERATOR
+
+    def hidden_by(rule: BlacklistRule) -> set[str]:
+        return {r.journey_key for r in records if matches(rule, norm_op(r), (r.line or "").strip())}
+
+    expected = set().union(*(hidden_by(rule) for rule in rules))
+    assert 0 < len(expected) < len(records)
+    shown = {r["journey_key"] for r in store.search_trip_days(KEY, [DAY], "")}
+    everything = {r["journey_key"] for r in store.search_trip_days(KEY, [DAY], "", hide_blacklisted=False)}
+    assert everything == {r.journey_key for r in records}
+    assert everything - shown == expected
+    assert sum(p.count for p in store.trip_day_profiles(KEY, [DAY])) == len(records) - len(expected)
+    assert sum(p.count for p in store.trip_day_profiles(KEY, [DAY], hide_blacklisted=False)) == len(records)
+    assert store.blacklisted_count(KEY, [DAY]) == len(expected)
+    assert store.data_quality(KEY, [DAY])[0]["trips"] == len(records) - len(expected)
+    ids = {(r["operator"], r["line_pattern"]): r["id"] for r in store.blacklist_rules()}
+    hits = store.blacklist_hits(KEY, [DAY])
+    assert {rule: hits.get(ids[(rule.operator, rule.line_pattern)], 0) for rule in rules} == {
+        rule: len(hidden_by(rule)) for rule in rules
+    }
+
+
+def test_shared_schedule_hides_blacklisted(store: Store) -> None:
+    store.upsert_trip_days(
+        KEY, [_rec("1#A", delay=1), _rec("2#B", delay=1, is_extra=True, op_full="")], observed_at=_at(15, 0)
+    )
+    assert len(store.trip_days_with_shared_schedule(KEY, [DAY])) == 2
+    store.blacklist_add_rule(BlacklistRule(NO_OPERATOR, "", ""))
+    assert store.trip_days_with_shared_schedule(KEY, [DAY]) == []
 
 
 # --- single journeys (stage 4.2) ---
@@ -387,13 +478,14 @@ def test_data_quality_counts_respect_blacklist(store: Store) -> None:
         ],
         observed_at=_at(15, 0),
     )
-    rows = store.data_quality(KEY, [DAY], hidden=["Fremd AG"])
+    store.blacklist_add_rule(BlacklistRule("Fremd AG", "", ""))
+    rows = store.data_quality(KEY, [DAY])
     assert rows == [
         {"service_day": DAY, "trips": 4, "no_line": 1, "no_operator": 1, "no_fid": 1,
          "vdv_without_source": 1, "no_stops": 1}
     ]  # fmt: skip
-    assert store.data_quality(KEY, [DAY], hidden=[])[0]["trips"] == 5
-    assert store.data_quality(KEY, [], hidden=[]) == []
+    assert store.data_quality(KEY, [DAY], hide_blacklisted=False)[0]["trips"] == 5
+    assert store.data_quality(KEY, []) == []
 
 
 def test_fetch_stats_and_errors_per_local_day(store: Store) -> None:

@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Blacklist-Import &middot; better-ride{% endblock %}
+{% block content %}
+<h1>Blacklist importieren: Vorschau</h1>
+<p class="sub">Noch ist nichts gespeichert. <a href="/auswertung/blacklist">Abbrechen und zurück zur Blacklist</a></p>
+
+{% if error %}
+<p class="error">{{ error }}</p>
+{% else %}
+<section class="panel">
+    <h2>{{ result.rules | length }} Regeln erkannt</h2>
+    <p>Aktuell gespeichert: {{ current }} Regeln. Übernehmen <strong>ersetzt die ganze Liste</strong> durch die {{ result.rules | length }} Regeln unten.
+    {% if result.duplicates %}{{ result.duplicates }} doppelte Zeilen zusammengefasst (die erste zählt).{% endif %}
+    {% if result.skipped_empty %}{{ result.skipped_empty }} leere Zeilen übersprungen.{% endif %}</p>
+    {% if result.errors %}
+    <p class="error">{{ result.errors | length }} Zeilen ungültig, sie werden nicht übernommen:</p>
+    <ul class="errors">{% for e in result.errors[:50] %}<li>{{ e }}</li>{% endfor %}{% if result.errors | length > 50 %}<li>… und {{ result.errors | length - 50 }} weitere</li>{% endif %}</ul>
+    {% endif %}
+    {% if result.rules %}
+    <form class="filters" method="post" action="/auswertung/blacklist/import/uebernehmen">
+        <textarea name="csv_text" hidden>{{ csv_text }}</textarea>
+        <button type="submit">{{ result.rules | length }} Regeln übernehmen (ersetzt die Liste)</button>
+    </form>
+    {% endif %}
+</section>
+
+{% if result.rules %}
+<section class="panel">
+    <h2>Erkannte Regeln</h2>
+    <table class="grid">
+        <thead><tr><th class="r">#</th><th>Betreiber</th><th>Linie / Muster</th><th>Grund</th><th>Art</th></tr></thead>
+        <tbody>
+        {% for r in result.rules %}
+            <tr>
+                <td class="r">{{ loop.index }}</td>
+                <td>{% if r.operator %}{{ r.operator }}{% else %}<span class="muted">alle</span>{% endif %}</td>
+                <td>{% if r.line_pattern %}<code>{{ r.line_pattern }}</code>{% else %}<span class="muted">alle</span>{% endif %}</td>
+                <td>{{ r.comment }}</td>
+                <td>{% if r.is_pattern %}Muster{% elif r.operator and r.line_pattern %}Betreiber + Linie{% elif r.operator %}ganzer Betreiber{% else %}Linie bei allen Betreibern{% endif %}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

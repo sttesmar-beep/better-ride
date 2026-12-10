@@ -42,7 +42,7 @@ select = ["E", "F", "I", "UP", "B", "A", "C4", "SIM", "PTH", "T20", "RUF"]
 [tool.ruff.lint.flake8-bugbear]
 # FastAPI erwartet Depends()/Form()/Query() bewusst als Standardwert (Dependency
 # Injection). Gezielt freigegeben statt B008 pauschal abzuschalten.
-extend-immutable-calls = ["fastapi.Depends", "fastapi.Form", "fastapi.Query"]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Query"]
 
 [tool.mypy]
 python_version = "3.12"

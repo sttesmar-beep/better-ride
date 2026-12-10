@@ -60,7 +60,7 @@ query() {
     # shellcheck disable=SC2086
     $PG_AS $PSQL --no-psqlrc --quiet --tuples-only --no-align --dbname="$CHECK_DB" --command="$1"
 }
-for table in fetch_run kpi_snapshot trip_day operator_blacklist; do
+for table in fetch_run kpi_snapshot trip_day blacklist_rule; do
     count="$(query "SELECT count(*) FROM $table" 2>/dev/null)" || fail "Tabelle $table fehlt"
     say "  $table: $count Zeilen"
 done
