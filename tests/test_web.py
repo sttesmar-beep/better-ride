@@ -129,6 +129,7 @@ def test_api_kpis_returns_stored_values() -> None:
 # --- stage 4.1: Auswertung page ---
 
 from better_ride.blacklist import NO_OPERATOR, BlacklistRule, matches  # noqa: E402
+from better_ride.itcs_sources import SourceEntry, is_excluded, source_ids  # noqa: E402
 from better_ride.kpi import TripDayProfile  # noqa: E402
 from better_ride.sources.registry import EV_REPORT_KEY  # noqa: E402
 
@@ -143,10 +144,18 @@ class EvalStore(FakeStore):
         self.grouped: list[tuple[str, ...]] = []
         self.searched: list[str] = []
         self.rules: list[BlacklistRule] = []
+        self.sources: list[SourceEntry] = []
         self.quality_hide: bool | None = None
 
     def add_rule(self, operator: str, line: str = "", comment: str = "") -> None:
         self.rules.append(BlacklistRule(operator, line, comment))
+
+    def excluded(self) -> set[str]:
+        return {e.source_id for e in self.sources if e.excluded}
+
+    def is_hidden(self, operator: str | None, line: str | None, quelle: str | None) -> bool:
+        """Reference: a rule matches or an excluded source takes part."""
+        return bool(self.hidden_by(operator, line)) or is_excluded(self.excluded(), quelle)
 
     def hidden_by(self, operator: str | None, line: str | None) -> list[int]:
         """Indexes of the rules that hide this journey (reference: better_ride.blacklist)."""
@@ -201,7 +210,9 @@ class EvalStore(FakeStore):
                 per_day += [replace(b, service_day=d) for b in base]
             return per_day
         kept = [
-            p for p in self._all_profiles() if not (hide_blacklisted and self.hidden_by(p.operator, p.line))
+            p
+            for p in self._all_profiles()
+            if not (hide_blacklisted and self.is_hidden(p.operator, p.line, p.quelle))
         ]
         return [
             replace(
@@ -213,7 +224,17 @@ class EvalStore(FakeStore):
         ]
 
     def blacklisted_count(self, key: SourceKey, days: list[date]) -> int:
-        return sum(p.count for p in self._all_profiles() if self.hidden_by(p.operator, p.line)) if days else 0
+        if not days:
+            return 0
+        return sum(p.count for p in self._all_profiles() if self.is_hidden(p.operator, p.line, p.quelle))
+
+    def source_exclusion_hits(self, key: SourceKey, days: list[date]) -> dict[str, int]:
+        hits: dict[str, int] = {}
+        for p in self._all_profiles() if days else []:
+            for source in source_ids(p.quelle):
+                if source in self.excluded():
+                    hits[source] = hits.get(source, 0) + p.count
+        return hits
 
     def blacklist_hits(self, key: SourceKey, days: list[date]) -> dict[int, int]:
         hits: dict[int, int] = {}
@@ -249,7 +270,7 @@ class EvalStore(FakeStore):
         return [r for r in rows if not (hide_blacklisted and self._row_hidden(r))]
 
     def _row_hidden(self, row: dict[str, object]) -> bool:
-        return bool(self.hidden_by(str(row["op_full"] or ""), str(row["line"] or "")))
+        return self.is_hidden(str(row["op_full"] or ""), str(row["line"] or ""), str(row["quelle"] or ""))
 
     def shared_rows(self, days: list[date]) -> list[dict[str, object]]:
         def row(key: str, op: str, *, extra: bool, dep: str, delay: int | None) -> dict[str, object]:
@@ -324,6 +345,33 @@ class EvalStore(FakeStore):
 
     def blacklist_replace(self, rules: list[BlacklistRule]) -> None:
         self.rules = list(rules)
+
+    def itcs_sources(self) -> list[dict[str, object]]:
+        return [
+            {"source_id": e.source_id, "label": e.label, "rms_rbl": e.rms_rbl, "excluded": e.excluded,
+             "created_at": datetime(2026, 12, 10, 9, tzinfo=UTC)}
+            for e in self.sources
+        ]  # fmt: skip
+
+    def excluded_source_count(self) -> int:
+        return len(self.excluded())
+
+    def itcs_source_exclude(self, source_id: str, label: str) -> None:
+        for i, e in enumerate(self.sources):
+            if e.source_id == source_id:
+                self.sources[i] = replace(e, excluded=True, label=label or e.label)
+                return
+        self.sources.append(SourceEntry(source_id, label, excluded=True))
+
+    def itcs_source_include(self, source_id: str) -> bool:
+        for i, e in enumerate(self.sources):
+            if e.source_id == source_id and e.excluded:
+                self.sources[i] = replace(e, excluded=False)
+                return True
+        return False
+
+    def itcs_sources_replace(self, entries: list[SourceEntry]) -> None:
+        self.sources = list(entries)
 
     def poll_coverage(
         self, key: SourceKey, days: list[date], *, interval_seconds: float
@@ -758,3 +806,156 @@ def test_history_view_newest_day_first_with_operator_filter() -> None:
     text = _view(store, "verlauf", betreiber='Schlecht & "Co"')
     assert "25,0 %" in text  # 12-08: 1 of 4
     assert "Mi 09.12.2026</td>" not in text  # operator absent that day
+
+
+# --- ITCS/RBL source list (format of rbl-auswertung) ---
+
+SOURCE_HEADER = "Quellen_ID;Bezeichnung;rms-RBL;Ausschließen\n"
+
+
+def _upload_sources(client: TestClient, data: bytes | str) -> tuple[int, str]:
+    resp = client.post(
+        "/auswertung/blacklist/quellen/import",
+        files={"datei": ("quellen.csv", data)},
+        headers={"origin": "http://testserver"},
+    )
+    return resp.status_code, resp.text
+
+
+def _hidden_csv(page: str) -> str:
+    raw = page.split('name="csv_text" hidden>', 1)[1].split("</textarea>", 1)[0]
+    return (
+        raw.replace("&#34;", '"')
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+    )
+
+
+def test_excluded_source_hides_its_journeys_everywhere() -> None:
+    store = EvalStore()
+    client = _eval_client(store)
+    assert (
+        _post(client, "/auswertung/blacklist/quelle", {"source_id": " RBL <B> ", "label": "Test-RBL"}) == 303
+    )
+    assert store.sources == [SourceEntry("RBL <B>", "Test-RBL", excluded=True)]
+    text = _view(store, "betreiber")
+    assert ">12<" in text  # 16 minus the 4 journeys of RBL <B>
+    assert "4 Fahrten sind durch die" in text and "(0 Regeln, 1 ausgeschlossene Quelle)" in text
+    assert "Blacklist (1)" in text
+    assert "RBL &lt;B&gt;" not in _view(store, "quellen")
+    assert "1 Treffer" not in _view(store, "fahrten", kat="vdv_without_prediction")
+    page = client.get("/auswertung/blacklist", params={"tag": ["2026-12-08"]}).text
+    assert "<code>RBL &lt;B&gt;</code>" in page and "Test-RBL" in page and '<td class="r">4</td>' in page
+    assert '<option value="ITCS-A">10 Fahrten</option>' in page  # choices from the selected days
+    assert _post(client, "/auswertung/blacklist/quelle/entfernen", {"source_id": "RBL <B>"}) == 303
+    assert store.sources == [SourceEntry("RBL <B>", "Test-RBL", excluded=False)]  # name stays
+    assert ">16<" in _view(store, "betreiber")
+
+
+def test_rules_and_sources_together_count_each_journey_once() -> None:
+    store = EvalStore()
+    store.add_rule('Schlecht & "Co"')  # the same 4 journeys as RBL <B>
+    store.sources = [SourceEntry("RBL <B>", excluded=True)]
+    text = _view(store, "betreiber")
+    assert ">12<" in text and "4 Fahrten sind durch die" in text
+    page = _eval_client(store).get("/auswertung/blacklist", params={"tag": ["2026-12-08"]}).text
+    assert "4 Fahrten ausgeblendet (Regeln und Quellen zusammen" in page
+
+
+def test_source_exclude_rejects_bad_input_foreign_origin_and_needs_login() -> None:
+    store = EvalStore()
+    client = _eval_client(store)
+    for data in (
+        {"source_id": " "},
+        {"source_id": "70;95"},
+        {"source_id": "x" * 101},
+        {"source_id": "1", "label": "y" * 301},
+    ):
+        assert _post(client, "/auswertung/blacklist/quelle", data) == 400, data
+    assert (
+        _post(client, "/auswertung/blacklist/quelle", {"source_id": "95"}, origin="https://evil.example")
+        == 403
+    )
+    store.sources = [SourceEntry("95", excluded=True)]
+    assert _post(client, "/auswertung/blacklist/quelle/entfernen", {"source_id": "95"}, origin=None) == 403
+    files = {"datei": ("q.csv", SOURCE_HEADER + "1;A;Nein;Ja\n")}
+    assert (
+        client.post("/auswertung/blacklist/quellen/import", files=files, follow_redirects=False).status_code
+        == 403
+    )
+    form = {"csv_text": SOURCE_HEADER + "1;A;Nein;Ja\n"}
+    assert (
+        _post(client, "/auswertung/blacklist/quellen/import/uebernehmen", form, origin="https://evil.example")
+        == 403
+    )
+    assert store.sources == [SourceEntry("95", excluded=True)]
+    settings = _settings(app_password_hash=hash_password("geheim", n=2**8))
+    locked = TestClient(create_app(settings, store), follow_redirects=False)  # type: ignore[arg-type]
+    assert locked.get("/auswertung/blacklist/quellen.csv").status_code == 401
+    assert _post(locked, "/auswertung/blacklist/quelle", {"source_id": "2"}) == 303  # to login
+    assert _post(locked, "/auswertung/blacklist/quellen/import/uebernehmen", form) == 303
+    assert store.sources == [SourceEntry("95", excluded=True)]
+
+
+def test_source_import_preview_then_confirm_replaces_list() -> None:
+    store = EvalStore()
+    store.sources = [SourceEntry("99", "Alt", excluded=True)]
+    client = _eval_client(store)
+    data = SOURCE_HEADER + 'ITCS-A;Stadt <A>;Nein;Nein\nRBL <B>;"Land; rms";Ja;Ja\n;ohne ID;Nein;Ja\n'
+    status, page = _upload_sources(client, data.encode("cp1252"))
+    assert status == 200
+    assert "2 Quellen erkannt, davon 1 ausgeschlossen" in page
+    assert "Aktuell gespeichert: 1 Quellen, davon 1 ausgeschlossen" in page
+    assert "1 Zeilen ohne Quellen-ID" in page and "Stadt &lt;A&gt;" in page
+    assert page.index("RBL &lt;B&gt;") < page.index("ITCS-A</code>")  # excluded first
+    assert store.sources == [SourceEntry("99", "Alt", excluded=True)]  # preview stores nothing
+    assert (
+        _post(client, "/auswertung/blacklist/quellen/import/uebernehmen", {"csv_text": _hidden_csv(page)})
+        == 303
+    )
+    assert store.sources == [
+        SourceEntry("ITCS-A", "Stadt <A>", rms_rbl=False, excluded=False),
+        SourceEntry("RBL <B>", "Land; rms", rms_rbl=True, excluded=True),
+    ]
+    assert ">12<" in _view(store, "betreiber")
+
+
+def test_source_import_refuses_bad_files_and_invalid_confirm() -> None:
+    store = EvalStore()
+    store.sources = [SourceEntry("95", excluded=True)]
+    client = _eval_client(store)
+    status, page = _upload_sources(client, "ID;Name\n1;A\n")
+    assert (
+        status == 400 and "Unbekannte Spalten" in page and "übernehmen" not in page.split("Abbrechen", 1)[1]
+    )
+    assert _upload_sources(client, b"")[0] == 400
+    status, page = _upload_sources(client, b"x" * (2 * 1024 * 1024 + 1))
+    assert status == 400 and "Datei zu groß" in page
+    status, page = _upload_sources(client, SOURCE_HEADER + "1;A;Nein;Ja\n2;B;Nein;Nein;zu viel\n")
+    assert status == 200 and "1 Zeilen ungültig" in page and "Zeile 3" in page
+    for text in (SOURCE_HEADER, "kaputt", SOURCE_HEADER + "1;A;Nein;Ja\n2;B;Nein;Nein;zu viel\n"):
+        assert _post(client, "/auswertung/blacklist/quellen/import/uebernehmen", {"csv_text": text}) == 400
+    assert store.sources == [SourceEntry("95", excluded=True)]
+
+
+def test_source_export_is_rbl_format_and_reimports_unchanged() -> None:
+    store = EvalStore()
+    store.sources = [
+        SourceEntry("95", 'Test "ITCS"; A', rms_rbl=True, excluded=False),
+        SourceEntry("RBL <B>", "Zeile\nUmbruch", excluded=True),
+    ]
+    client = _eval_client(store)
+    resp = client.get("/auswertung/blacklist/quellen.csv")
+    assert resp.status_code == 200 and resp.headers["content-type"].startswith("text/csv")
+    assert resp.content.startswith(SOURCE_HEADER.encode())  # UTF-8 without BOM, like rbl-auswertung
+    assert b'95;"Test ""ITCS""; A";Ja;Nein' in resp.content
+    before = list(store.sources)
+    status, page = _upload_sources(client, resp.content)
+    assert status == 200
+    assert (
+        _post(client, "/auswertung/blacklist/quellen/import/uebernehmen", {"csv_text": _hidden_csv(page)})
+        == 303
+    )
+    assert store.sources == before

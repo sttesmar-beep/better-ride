@@ -2,8 +2,9 @@
 {% block title %}Blacklist &middot; better-ride{% endblock %}
 {% block content %}
 <h1>Blacklist</h1>
-<p class="sub">Fahrten, auf die eine Regel passt, werden in allen Auswertungen und in „Heute bisher“ ausgeblendet und nicht mitgezählt (z. B. Betreiber außerhalb des RMV). Die Daten selbst bleiben unverändert gespeichert. Regeln wie in rbl-auswertung.
+<p class="sub">Fahrten, auf die eine Regel passt oder an denen eine ausgeschlossene ITCS/RBL-Quelle beteiligt ist, werden in allen Auswertungen und in „Heute bisher“ ausgeblendet und nicht mitgezählt (z. B. Betreiber außerhalb des RMV). Die Daten selbst bleiben unverändert gespeichert. Regeln wie in rbl-auswertung.
 <a href="/auswertung?{{ day_qs }}">Zurück zur Auswertung</a></p>
+<p class="notice">{% for d in selected %}{{ d | day }}{% if not loop.last %}, {% endif %}{% else %}Keine Tage{% endfor %}: {{ hidden_trips }} Fahrten ausgeblendet (Regeln und Quellen zusammen, jede Fahrt einmal gezählt).</p>
 
 <section class="panel">
     <h2>Regel hinzufügen</h2>
@@ -29,7 +30,7 @@
 </section>
 
 <section class="panel">
-    <h2>Regeln ({{ rules | length }}) &middot; {{ hidden_trips }} Fahrten ausgeblendet an {% for d in selected %}{{ d | day }}{% if not loop.last %}, {% endif %}{% else %}–{% endfor %}</h2>
+    <h2>Regeln für Betreiber und Linien ({{ rules | length }})</h2>
     <table class="grid">
         <thead><tr><th>Betreiber</th><th>Linie / Muster</th><th>Grund</th><th class="r">Treffer an den gewählten Tagen</th><th>seit</th><th></th></tr></thead>
         <tbody>
@@ -48,5 +49,39 @@
         </tbody>
     </table>
     <p class="hint">Eine Fahrt, auf die mehrere Regeln passen, zählt bei jeder dieser Regeln als Treffer, ausgeblendet ist sie nur einmal.</p>
+</section>
+<section class="panel">
+    <h2>Ausgeschlossene ITCS/RBL-Quellen ({{ excluded_sources | length }})</h2>
+    <p class="hint">Wie in rbl-auswertung („Ausschließen“ in der Quellenliste): Eine Fahrt fällt überall weg, sobald eine ausgeschlossene Quelle beteiligt ist, auch bei Doppellieferungen wie „70;95“. Fahrten ohne VDV haben keine Quelle und bleiben.</p>
+    {% if source_error %}<p class="error">{{ source_error }}</p>{% endif %}
+    <form class="filters" method="post" action="/auswertung/blacklist/quelle">
+        <label>Quellen-ID <input name="source_id" list="srcs" required maxlength="{{ max_id }}" placeholder="z. B. 95"></label>
+        <datalist id="srcs">{% for sid, n, label in source_options %}<option value="{{ sid }}">{{ label ~ " · " if label }}{{ n }} Fahrten</option>{% endfor %}</datalist>
+        <label>Bezeichnung <input name="label" maxlength="{{ max_label }}" placeholder="leer = bekannte behalten" class="wide-input"></label>
+        <button type="submit">Ausschließen</button>
+    </form>
+    <table class="grid">
+        <thead><tr><th>Quellen-ID</th><th>Bezeichnung</th><th>rms-RBL</th><th class="r">Treffer an den gewählten Tagen</th><th></th></tr></thead>
+        <tbody>
+        {% for q in excluded_sources %}
+            <tr>
+                <td><code>{{ q.source_id }}</code></td>
+                <td>{{ q.label }}</td>
+                <td>{{ "Ja" if q.rms_rbl else "Nein" }}</td>
+                <td class="r">{{ q.hits }}</td>
+                <td><form method="post" action="/auswertung/blacklist/quelle/entfernen"><input type="hidden" name="source_id" value="{{ q.source_id }}"><button type="submit" class="link">wieder einbeziehen</button></form></td>
+            </tr>
+        {% else %}
+            <tr><td colspan="5" class="empty">Keine Quelle ausgeschlossen.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    <h3>Quellenliste importieren / exportieren</h3>
+    <form class="filters" method="post" action="/auswertung/blacklist/quellen/import" enctype="multipart/form-data">
+        <label>Quellenliste (CSV) <input type="file" name="datei" accept=".csv,text/csv" required></label>
+        <button type="submit">Vorschau anzeigen</button>
+    </form>
+    <p class="links"><a href="/auswertung/blacklist/quellen.csv">Quellenliste als CSV herunterladen</a> ({{ source_total }} Quellen)</p>
+    <p class="hint">Format wie die Quellenliste in rbl-auswertung: Trennzeichen <code>;</code>, Spalten „Quellen_ID“, „Bezeichnung“, „rms-RBL“, „Ausschließen“ (Ja/Nein). Der Import <strong>ersetzt die ganze Quellenliste</strong>; vorher siehst du eine Vorschau. „Wieder einbeziehen“ lässt die Quelle mit Bezeichnung in der Liste.</p>
 </section>
 {% endblock %}

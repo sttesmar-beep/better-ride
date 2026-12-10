@@ -29,6 +29,14 @@ from better_ride.blacklist import (
 )
 from better_ride.config import Settings, load_settings
 from better_ride.db import Store
+from better_ride.itcs_sources import (
+    MAX_ID_LENGTH,
+    MAX_LABEL_LENGTH,
+    SourceEntry,
+    parse_sources_csv,
+    source_ids,
+    sources_to_csv,
+)
 from better_ride.kpi import (
     DuplicateKind,
     Metric,
@@ -320,6 +328,7 @@ def create_app(
             "selected": selected,
             "total": summarize(base),
             "rule_count": db.blacklist_rule_count(),
+            "source_count": db.excluded_source_count(),
             "hidden_trips": db.blacklisted_count(key, selected),
             "categories": list(CATEGORY_LABELS.items()),
             "category_labels": CATEGORY_LABELS,
@@ -458,6 +467,7 @@ def create_app(
         *,
         prefill: BlacklistRule,
         error: str | None,
+        source_error: str | None = None,
         status: int = 200,
     ) -> HTMLResponse:
         _, selected = selected_days(db, tag)
@@ -468,7 +478,26 @@ def create_app(
         for p in profiles:
             name = p.operator or NO_OPERATOR
             counts[name] = counts.get(name, 0) + p.count
+        source_trips: dict[str, int] = {}
+        if selected:
+            for p in db.trip_day_profiles(EV_REPORT_KEY, selected, by=("quelle",), hide_blacklisted=False):
+                for source in source_ids(p.quelle):
+                    source_trips[source] = source_trips.get(source, 0) + p.count
+        sources = db.itcs_sources()
+        labels = {r["source_id"]: r["label"] for r in sources}
+        source_hits = db.source_exclusion_hits(EV_REPORT_KEY, selected)
         context = {
+            "excluded_sources": [
+                {**r, "hits": source_hits.get(r["source_id"], 0)} for r in sources if r["excluded"]
+            ],
+            "source_total": len(sources),
+            "source_options": sorted(
+                ((sid, n, labels.get(sid, "")) for sid, n in source_trips.items()),
+                key=lambda o: (-o[1], o[0]),
+            ),
+            "source_error": source_error,
+            "max_id": MAX_ID_LENGTH,
+            "max_label": MAX_LABEL_LENGTH,
             "rules": [{**r, "hits": hits.get(r["id"], 0)} for r in rules],
             "hidden_trips": db.blacklisted_count(EV_REPORT_KEY, selected),
             "options": sorted(counts.items()),
@@ -577,6 +606,113 @@ def create_app(
             raise HTTPException(status_code=400, detail="Import ungültig, bitte die Datei erneut hochladen.")
         db.blacklist_replace(result.rules)
         log.info("blacklist: list replaced by import (%s rules)", len(result.rules))
+        return RedirectResponse(url="/auswertung/blacklist", status_code=303)
+
+    # --- ITCS/RBL source list (as in rbl-auswertung) ---
+
+    @app.post("/auswertung/blacklist/quelle")
+    def source_exclude(
+        request: Request,
+        source_id: str = Form(""),
+        label: str = Form(""),
+        _: None = Depends(require_login_page),
+        __: None = Depends(check_origin),
+        db: Store = Depends(get_store),
+    ) -> Response:
+        source_id, label = source_id.strip(), label.strip()
+        if (
+            not source_id
+            or ";" in source_id
+            or len(source_id) > MAX_ID_LENGTH
+            or len(label) > MAX_LABEL_LENGTH
+        ):
+            return _blacklist_response(
+                request,
+                db,
+                [],
+                prefill=BlacklistRule("", ""),
+                error=None,
+                source_error=(
+                    f"Bitte genau eine Quellen-ID angeben (ohne „;“, höchstens {MAX_ID_LENGTH} Zeichen; "
+                    f"Bezeichnung höchstens {MAX_LABEL_LENGTH})."
+                ),
+                status=400,
+            )
+        db.itcs_source_exclude(source_id, label)
+        log.info("blacklist: source excluded")
+        return RedirectResponse(url="/auswertung/blacklist", status_code=303)
+
+    @app.post("/auswertung/blacklist/quelle/entfernen")
+    def source_include(
+        source_id: str = Form(...),
+        _: None = Depends(require_login_page),
+        __: None = Depends(check_origin),
+        db: Store = Depends(get_store),
+    ) -> Response:
+        db.itcs_source_include(source_id)
+        log.info("blacklist: source included again")
+        return RedirectResponse(url="/auswertung/blacklist", status_code=303)
+
+    @app.get("/auswertung/blacklist/quellen.csv")
+    def sources_export(_: None = Depends(require_login), db: Store = Depends(get_store)) -> Response:
+        """The whole source list in the CSV format of rbl-auswertung (UTF-8, ``;``)."""
+        entries = [
+            SourceEntry(r["source_id"], r["label"], rms_rbl=r["rms_rbl"], excluded=r["excluded"])
+            for r in db.itcs_sources()
+        ]
+        return Response(
+            sources_to_csv(entries),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="quellen.csv"'},
+        )
+
+    @app.post("/auswertung/blacklist/quellen/import", response_class=HTMLResponse)
+    async def sources_import_preview(
+        request: Request,
+        datei: UploadFile = File(...),
+        _: None = Depends(require_login_page),
+        __: None = Depends(check_origin),
+        db: Store = Depends(get_store),
+    ) -> HTMLResponse:
+        """Step 1: read the file and show what would be taken over. Nothing is stored yet."""
+        data = await datei.read(MAX_IMPORT_BYTES + 1)
+        if len(data) > MAX_IMPORT_BYTES:
+            result = None
+            error = f"Datei zu groß (höchstens {MAX_IMPORT_BYTES // (1024 * 1024)} MB)."
+        else:
+            result, error = parse_sources_csv(data), None
+        context = {
+            "result": result,
+            "error": error,
+            "excluded": [e for e in result.entries if e.excluded] if result else [],
+            "csv_text": sources_to_csv(result.entries) if result and result.entries else "",
+            "current": len(db.itcs_sources()),
+            "current_excluded": db.excluded_source_count(),
+            "now": datetime.now(UTC),
+        }
+        ok = result is not None and bool(result.entries)
+        log.info("blacklist: source list preview (%s entries)", len(result.entries) if result else 0)
+        return templates.TemplateResponse(
+            request, "quellen_import.html", context, status_code=200 if ok else 400
+        )
+
+    @app.post("/auswertung/blacklist/quellen/import/uebernehmen")
+    def sources_import_confirm(
+        csv_text: str = Form(""),
+        _: None = Depends(require_login_page),
+        __: None = Depends(check_origin),
+        db: Store = Depends(get_store),
+    ) -> Response:
+        """Step 2: replace the whole source list with the previewed entries."""
+        result = parse_sources_csv(csv_text.encode("utf-8"))
+        if result.errors or not result.entries:
+            raise HTTPException(status_code=400, detail="Import ungültig, bitte die Datei erneut hochladen.")
+        db.itcs_sources_replace(result.entries)
+        log.info(
+            "blacklist: source list replaced by import (%s entries, %s excluded)",
+            len(result.entries),
+            sum(e.excluded for e in result.entries),
+        )
         return RedirectResponse(url="/auswertung/blacklist", status_code=303)
 
     @app.get("/api/kpis")

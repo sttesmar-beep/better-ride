@@ -18,6 +18,7 @@ from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
 
 from better_ride.blacklist import NO_OPERATOR, BlacklistRule, like_pattern
+from better_ride.itcs_sources import MAX_ID_LENGTH, SourceEntry
 from better_ride.kpi import ALWAYS_ZERO_MIN_SIGHTINGS, Metric, TripDayProfile
 from better_ride.model import SourceKey, TripDayRecord
 
@@ -75,8 +76,15 @@ def _rule_matches(operator: str, line: str) -> str:
              OR (b.is_pattern AND lower({line}) LIKE b.like_pattern ESCAPE '\\'))"""
 
 
-# SQL: the trip_day row is hidden by at least one blacklist rule. Fixed text, no values.
-_BLACKLISTED = f"EXISTS (SELECT 1 FROM blacklist_rule b WHERE {_rule_matches(_TRIP_OPERATOR, _TRIP_LINE)})"
+def _source_in(quelle: str) -> str:
+    """SQL: source ``s`` takes part in a journey with this ``quelle`` (``"70;95"``)."""
+    return f"s.source_id = ANY (SELECT btrim(part) FROM unnest(string_to_array({quelle}, ';')) AS part)"
+
+
+_BY_RULE = f"EXISTS (SELECT 1 FROM blacklist_rule b WHERE {_rule_matches(_TRIP_OPERATOR, _TRIP_LINE)})"
+_BY_SOURCE = f"EXISTS (SELECT 1 FROM itcs_source s WHERE s.excluded AND {_source_in('quelle')})"
+# SQL: the trip_day row is hidden by a blacklist rule or an excluded ITCS source. Fixed text, no values.
+_BLACKLISTED = f"({_BY_RULE} OR {_BY_SOURCE})"
 
 
 def _hide(hide_blacklisted: bool) -> str:
@@ -90,7 +98,14 @@ _PROFILE_GROUPINGS = {
 }
 
 # Tables the application needs; created by ``init-db`` (schema.sql).
-EXPECTED_TABLES = ("fetch_run", "kpi_snapshot", "trip_day", "operator_blacklist", "blacklist_rule")
+EXPECTED_TABLES = (
+    "fetch_run",
+    "kpi_snapshot",
+    "trip_day",
+    "operator_blacklist",
+    "blacklist_rule",
+    "itcs_source",
+)
 
 
 class Store:
@@ -713,7 +728,7 @@ class Store:
                 )
 
     def blacklisted_count(self, key: SourceKey, days: Sequence[date]) -> int:
-        """Journey-days on these days hidden by at least one rule."""
+        """Journey-days on these days hidden by a rule or an excluded source."""
         if not days:
             return 0
         with self._pool.connection() as conn:
@@ -751,3 +766,89 @@ class Store:
                 (key.context, key.system_id, key.source, list(days)),
             ).fetchall()
         return {int(r["id"]): int(r["hits"]) for r in result}
+
+    # --- ITCS/RBL source list (as in rbl-auswertung) ---
+
+    def itcs_sources(self) -> list[dict[str, Any]]:
+        """The whole list in its order: source_id, label, rms_rbl, excluded, created_at."""
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT source_id, label, rms_rbl, excluded, created_at
+                FROM itcs_source ORDER BY position, source_id
+                """
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def excluded_source_count(self) -> int:
+        with self._pool.connection() as conn:
+            row = conn.execute("SELECT count(*) AS n FROM itcs_source WHERE excluded").fetchone()
+        return int(row["n"]) if row else 0
+
+    @staticmethod
+    def _source_id(source_id: str) -> str:
+        clean = source_id.strip()
+        if not clean or ";" in clean or len(clean) > MAX_ID_LENGTH:
+            raise ValueError("Quellen-ID leer, zu lang oder mit ';'")
+        return clean
+
+    def itcs_source_exclude(self, source_id: str, label: str) -> None:
+        """Excludes a source; unknown IDs are added at the end. An empty name keeps the known one."""
+        with self._pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO itcs_source (source_id, label, excluded, position)
+                VALUES (%s, %s, TRUE, (SELECT COALESCE(max(position), 0) + 1 FROM itcs_source))
+                ON CONFLICT (source_id) DO UPDATE
+                SET excluded = TRUE,
+                    label = CASE WHEN EXCLUDED.label <> '' THEN EXCLUDED.label ELSE itcs_source.label END
+                """,
+                (self._source_id(source_id), label.strip()),
+            )
+            conn.commit()
+
+    def itcs_source_include(self, source_id: str) -> bool:
+        """No longer excluded; the entry stays in the list (name, rms-RBL)."""
+        with self._pool.connection() as conn:
+            cursor = conn.execute(
+                "UPDATE itcs_source SET excluded = FALSE WHERE source_id = %s AND excluded", (source_id,)
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def itcs_sources_replace(self, entries: Sequence[SourceEntry]) -> None:
+        """Replaces the whole list in one transaction (import); keeps the given order."""
+        values = [
+            (self._source_id(e.source_id), e.label.strip(), e.rms_rbl, e.excluded, position)
+            for position, e in enumerate(entries, start=1)
+        ]
+        with self._pool.connection() as conn, conn.transaction():
+            conn.execute("DELETE FROM itcs_source")
+            with conn.cursor() as cur:
+                cur.executemany(
+                    """
+                    INSERT INTO itcs_source (source_id, label, rms_rbl, excluded, position)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    values,
+                )
+
+    def source_exclusion_hits(self, key: SourceKey, days: Sequence[date]) -> dict[str, int]:
+        """Journey-days per excluded source on these days (a double delivery counts for each
+        excluded source in it). Sources without hits are missing."""
+        if not days:
+            return {}
+        with self._pool.connection() as conn:
+            result = conn.execute(
+                f"""
+                SELECT s.source_id, count(*) AS hits
+                FROM trip_day t
+                JOIN itcs_source s ON s.excluded AND {_source_in("t.quelle")}
+                WHERE t.context = %s AND t.system_id = %s AND t.source = %s
+                  AND t.service_day = ANY(%s)
+                GROUP BY s.source_id
+                ORDER BY s.source_id
+                """,
+                (key.context, key.system_id, key.source, list(days)),
+            ).fetchall()
+        return {r["source_id"]: int(r["hits"]) for r in result}

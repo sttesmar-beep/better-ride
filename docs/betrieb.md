@@ -152,7 +152,9 @@ journalctl -u better-ride-restore-check --since "-35 days" --no-pager | tail -15
 
 ## Blacklist
 Pflege auf der Seite `/auswertung/blacklist`: einzelne Regeln hinzufügen/löschen, CSV im Format von rbl-auswertung
-importieren (Vorschau, dann **ersetzt** der Import die ganze Liste) oder herunterladen. Die Blacklist liegt in der
+importieren (Vorschau, dann **ersetzt** der Import die ganze Liste) oder herunterladen. Darunter die ITCS/RBL-Quellen:
+einzeln ausschließen/wieder einbeziehen oder die Quellenliste von rbl-auswertung importieren (ersetzt ebenfalls die ganze
+Quellenliste) und herunterladen. Die Blacklist liegt in der
 Datenbank und ist damit in der täglichen Sicherung; vor einem größeren Import lohnt trotzdem ein Export als Rückweg.
 Rücksprung auf einen Stand vor der Regelliste: die alte Version kennt nur die (jetzt leere) Betreiberliste, dort
 ist dann nichts ausgeblendet. Mit dem nächsten Update auf den aktuellen Stand wirken die Regeln wieder.

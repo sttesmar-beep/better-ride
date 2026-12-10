@@ -17,6 +17,7 @@ import pytest
 from better_ride.blacklist import NO_OPERATOR, BlacklistRule, matches
 from better_ride.collector import poll_once
 from better_ride.db import Store
+from better_ride.itcs_sources import SourceEntry, is_excluded
 from better_ride.model import FetchResult, SourceKey, Trip, TripDayRecord
 from better_ride.sources.base import Source
 
@@ -37,7 +38,9 @@ def store() -> Iterator[Store]:
     s.init_schema()
     s.init_schema()  # idempotent
     with s._pool.connection() as conn:
-        conn.execute("TRUNCATE kpi_snapshot, fetch_run, trip_day, operator_blacklist, blacklist_rule")
+        conn.execute(
+            "TRUNCATE kpi_snapshot, fetch_run, trip_day, operator_blacklist, blacklist_rule, itcs_source"
+        )
         conn.commit()
     yield s
     s.close()
@@ -405,6 +408,80 @@ def test_blacklist_sql_matches_reference_rules(store: Store) -> None:
     assert {rule: hits.get(ids[(rule.operator, rule.line_pattern)], 0) for rule in rules} == {
         rule: len(hidden_by(rule)) for rule in rules
     }
+
+
+def test_itcs_sources_exclude_include_replace(store: Store) -> None:
+    assert store.itcs_sources() == []
+    store.itcs_source_exclude(" 95 ", " Test-ITCS ")  # unknown ID: added, stored trimmed
+    store.itcs_source_exclude("70", "")
+    store.itcs_source_exclude("95", "")  # empty name keeps the known one
+    assert [(r["source_id"], r["label"], r["rms_rbl"], r["excluded"]) for r in store.itcs_sources()] == [
+        ("95", "Test-ITCS", False, True),
+        ("70", "", False, True),
+    ]
+    with pytest.raises(ValueError):
+        store.itcs_source_exclude(" ", "leer")
+    with pytest.raises(ValueError):
+        store.itcs_source_exclude("70;95", "zwei")
+    assert store.itcs_source_include("95") is True  # stays in the list, no longer excluded
+    assert store.itcs_source_include("gibt es nicht") is False
+    assert [(r["source_id"], r["excluded"]) for r in store.itcs_sources()] == [("95", False), ("70", True)]
+    assert store.excluded_source_count() == 1
+    store.itcs_sources_replace([SourceEntry("2", "B", rms_rbl=True), SourceEntry("1", "A", excluded=True)])
+    assert [(r["source_id"], r["rms_rbl"], r["excluded"]) for r in store.itcs_sources()] == [
+        ("2", True, False),
+        ("1", False, True),
+    ]
+    store.itcs_source_exclude("2", "neu")
+    assert store.itcs_sources()[0]["label"] == "neu"
+    store.itcs_sources_replace([])
+    assert store.itcs_sources() == []
+
+
+def test_hiding_matches_reference_for_rules_and_sources(store: Store) -> None:
+    """Gegenrechnung: rules OR excluded sources hide exactly what the references hide."""
+    rng = random.Random(20261210)
+    quellen = ["95", "9", "195", "70;95", " 70 ; 9 ", "95;", "%_", "%", "", None]
+    records = [
+        _rec(
+            f"{i}#Q",
+            delay=1,
+            quelle=rng.choice(quellen),
+            op_full=rng.choice(["Bus AG", "Bahn AG", ""]),
+            line=rng.choice(["1", "RE 9"]),
+        )
+        for i in range(300)
+    ]
+    store.upsert_trip_days(KEY, records, observed_at=_at(15, 0))
+    rules = [BlacklistRule("Bus AG", "1", "")]
+    store.blacklist_replace(rules)
+    store.itcs_sources_replace(
+        [
+            SourceEntry("95", "x", excluded=True),
+            SourceEntry("9", "nicht ausgeschlossen"),
+            SourceEntry("%_", "gemein", excluded=True),
+        ]
+    )
+    excluded = {"95", "%_"}
+
+    def by_rule(r: TripDayRecord) -> bool:
+        return any(
+            matches(rule, (r.op_full or "").strip() or NO_OPERATOR, (r.line or "").strip()) for rule in rules
+        )
+
+    expected = {r.journey_key for r in records if by_rule(r) or is_excluded(excluded, r.quelle)}
+    assert 0 < len(expected) < len(records)
+    shown = {r["journey_key"] for r in store.search_trip_days(KEY, [DAY], "")}
+    assert {r.journey_key for r in records} - shown == expected
+    assert sum(p.count for p in store.trip_day_profiles(KEY, [DAY])) == len(records) - len(expected)
+    assert store.blacklisted_count(KEY, [DAY]) == len(expected)
+    assert store.data_quality(KEY, [DAY])[0]["trips"] == len(records) - len(expected)
+    assert store.source_exclusion_hits(KEY, [DAY]) == {
+        source: n
+        for source in sorted(excluded)
+        if (n := sum(1 for r in records if is_excluded({source}, r.quelle)))
+    }
+    assert store.source_exclusion_hits(KEY, []) == {}
 
 
 def test_shared_schedule_hides_blacklisted(store: Store) -> None:

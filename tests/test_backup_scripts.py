@@ -120,7 +120,9 @@ def env(tmp_path: Path) -> Iterator[Env]:
     store.open()
     store.init_schema()
     with store._pool.connection() as conn:
-        conn.execute("TRUNCATE kpi_snapshot, fetch_run, trip_day, operator_blacklist, blacklist_rule")
+        conn.execute(
+            "TRUNCATE kpi_snapshot, fetch_run, trip_day, operator_blacklist, blacklist_rule, itcs_source"
+        )
         conn.commit()
     at = datetime(2026, 12, 9, 15, 0, tzinfo=UTC)
     store.record_fetch(KEY, observed_at=at, ok=True, row_count=2)
@@ -153,6 +155,7 @@ def env(tmp_path: Path) -> Iterator[Env]:
         observed_at=at,
     )
     store.blacklist_add_rule(BlacklistRule("Fremd AG", "Bus E*", "außerhalb"))
+    store.itcs_source_exclude("95", "Test-ITCS")
     store.close()
 
     stubs = tmp_path / "stubs"
@@ -201,6 +204,7 @@ def test_backup_restores_into_check_database(env: Env) -> None:
     assert "Prüfsumme stimmt" in check.stdout
     assert "trip_day: 3 Zeilen" in check.stdout
     assert "blacklist_rule: 1 Zeilen" in check.stdout
+    assert "itcs_source: 1 Zeilen" in check.stdout
     assert "vollständig wiederherstellen" in check.stdout
     assert _psql(env.env, f"SELECT count(*) FROM pg_database WHERE datname = '{CHECK_DB}'") == "0"
     assert _psql(env.env, "SELECT count(*) FROM trip_day", db=env.env["DB_NAME"]) == "3"  # live untouched

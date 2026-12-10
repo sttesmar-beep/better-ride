@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Quellenliste importieren &middot; better-ride{% endblock %}
+{% block content %}
+<h1>Quellenliste importieren: Vorschau</h1>
+<p class="sub">Noch ist nichts gespeichert. <a href="/auswertung/blacklist">Abbrechen und zurück zur Blacklist</a></p>
+
+{% if error %}
+<p class="error">{{ error }}</p>
+{% else %}
+<section class="panel">
+    <h2>{{ result.entries | length }} Quellen erkannt, davon {{ excluded | length }} ausgeschlossen</h2>
+    <p>Aktuell gespeichert: {{ current }} Quellen, davon {{ current_excluded }} ausgeschlossen. Übernehmen <strong>ersetzt die ganze Quellenliste</strong> durch die {{ result.entries | length }} Quellen unten.
+    {% if result.duplicates %}{{ result.duplicates }} doppelte IDs zusammengefasst (die erste zählt).{% endif %}
+    {% if result.skipped_empty %}{{ result.skipped_empty }} Zeilen ohne Quellen-ID übersprungen.{% endif %}</p>
+    {% if result.errors %}
+    <p class="error">{{ result.errors | length }} Zeilen ungültig, sie werden nicht übernommen:</p>
+    <ul class="errors">{% for e in result.errors[:50] %}<li>{{ e }}</li>{% endfor %}{% if result.errors | length > 50 %}<li>… und {{ result.errors | length - 50 }} weitere</li>{% endif %}</ul>
+    {% endif %}
+    {% if result.entries %}
+    <form class="filters" method="post" action="/auswertung/blacklist/quellen/import/uebernehmen">
+        <textarea name="csv_text" hidden>{{ csv_text }}</textarea>
+        <button type="submit">{{ result.entries | length }} Quellen übernehmen (ersetzt die Quellenliste)</button>
+    </form>
+    {% endif %}
+</section>
+
+{% if result.entries %}
+<section class="panel">
+    <h2>Erkannte Quellen (ausgeschlossene zuerst)</h2>
+    <table class="grid">
+        <thead><tr><th>Quellen-ID</th><th>Bezeichnung</th><th>rms-RBL</th><th>Ausschließen</th></tr></thead>
+        <tbody>
+        {% for q in result.entries | sort(attribute="excluded", reverse=true) %}
+            <tr>
+                <td><code>{{ q.source_id }}</code></td>
+                <td>{{ q.label }}</td>
+                <td>{{ "Ja" if q.rms_rbl else "Nein" }}</td>
+                <td>{% if q.excluded %}<strong>Ja</strong>{% else %}Nein{% endif %}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

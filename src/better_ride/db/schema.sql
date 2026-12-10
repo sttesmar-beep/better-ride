@@ -101,3 +101,14 @@ CREATE TABLE IF NOT EXISTS blacklist_rule (
     CHECK (operator <> '' OR line_pattern <> ''),
     CHECK (NOT is_pattern OR like_pattern IS NOT NULL)
 );
+
+-- ITCS/RBL source list as in rbl-auswertung (decision 2026-12-10): name, rms-RBL, Ausschließen.
+-- A journey is hidden when an excluded source takes part in it (also "70;95").
+CREATE TABLE IF NOT EXISTS itcs_source (
+    source_id  TEXT        PRIMARY KEY CHECK (source_id <> '' AND strpos(source_id, ';') = 0),
+    label      TEXT        NOT NULL DEFAULT '',
+    rms_rbl    BOOLEAN     NOT NULL DEFAULT FALSE,
+    excluded   BOOLEAN     NOT NULL DEFAULT FALSE,
+    position   INTEGER     NOT NULL,             -- order of the list (import, export)
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

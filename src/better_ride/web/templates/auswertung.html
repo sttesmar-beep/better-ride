@@ -11,7 +11,7 @@
 {% else %}
 <nav class="tabs">
 {% for v, label in views.items() %}<a href="/auswertung?ansicht={{ v }}&amp;{{ day_qs }}"{% if v == view %} class="on" aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
-<a class="aside" href="/auswertung/blacklist?{{ day_qs }}">Blacklist{% if rule_count %} ({{ rule_count }}){% endif %}</a>
+<a class="aside" href="/auswertung/blacklist?{{ day_qs }}">Blacklist{% if rule_count or source_count %} ({{ rule_count + source_count }}){% endif %}</a>
 </nav>
 <form class="panel days" method="get" action="/auswertung">
     <h2>Betriebstage</h2>
@@ -31,7 +31,7 @@
 </form>
 
 {% if hidden_trips %}
-<p class="notice">{{ hidden_trips }} Fahrten sind durch die <a href="/auswertung/blacklist?{{ day_qs }}">Blacklist</a> ({{ rule_count }} Regel{% if rule_count != 1 %}n{% endif %}) ausgeblendet und nirgends mitgezählt.</p>
+<p class="notice">{{ hidden_trips }} Fahrten sind durch die <a href="/auswertung/blacklist?{{ day_qs }}">Blacklist</a> ({{ rule_count }} Regel{% if rule_count != 1 %}n{% endif %}{% if source_count %}, {{ source_count }} ausgeschlossene Quelle{% if source_count != 1 %}n{% endif %}{% endif %}) ausgeblendet und nirgends mitgezählt.</p>
 {% endif %}
 {% if view == "betreiber" %}
 <section class="panel">
